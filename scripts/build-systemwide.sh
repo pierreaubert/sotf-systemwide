@@ -760,11 +760,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DRIVER_SOURCE="$SCRIPT_DIR/SotFHAL.driver"
 TARGET_DIR="/Library/Audio/Plug-Ins/HAL"
 TARGET_BUNDLE="${TARGET_DIR}/SotFHAL.driver"
-EXECUTABLE="${TARGET_BUNDLE}/Contents/MacOS/SotFHAL"
 HELPER_NAME="Core-Audio-Driver-Service.helper"
 SYSTEMWIDE_BUNDLE_ID="org.spinorama.sotf-systemwide"
 LEGACY_BUNDLES=(
-    "${TARGET_DIR}/SotFHAL.driver"
     "${TARGET_DIR}/sotf.driver"
     "${TARGET_DIR}/sotf_hal.driver"
     "${TARGET_DIR}/AutoEQ.driver"
@@ -962,44 +960,46 @@ if [ ! -d "${DRIVER_SOURCE}" ]; then
     exit 1
 fi
 
-# Create target directory if needed
+# Validate the distribution before stopping an app or changing an installed driver.
+/usr/bin/codesign --verify --deep --strict "${DRIVER_SOURCE}"
 sudo /usr/bin/install -d -o root -g wheel -m 755 "${TARGET_DIR}"
+STAGING_DIR="$(sudo /usr/bin/mktemp -d "${TARGET_DIR}/.sotf-hal.XXXXXXXX")"
+STAGED_BUNDLE="${STAGING_DIR}/SotFHAL.driver"
+PREVIOUS_BUNDLE="${STAGING_DIR}/previous"
+EXECUTABLE="${STAGED_BUNDLE}/Contents/MacOS/SotFHAL"
+
+cleanup_staging() {
+    if sudo /bin/test -e "${PREVIOUS_BUNDLE}" && [ ! -e "${TARGET_BUNDLE}" ]; then
+        if ! sudo /bin/mv "${PREVIOUS_BUNDLE}" "${TARGET_BUNDLE}"; then
+            echo "Could not restore the previous HAL driver. Its backup is at ${PREVIOUS_BUNDLE}" >&2
+            return 1
+        fi
+    fi
+    sudo /bin/rm -rf "${STAGING_DIR}"
+}
+trap cleanup_staging EXIT
+trap 'exit 1' HUP INT TERM
+
+sudo /usr/bin/ditto "${DRIVER_SOURCE}" "${STAGED_BUNDLE}"
+sudo /usr/sbin/chown -R root:wheel "${STAGED_BUNDLE}"
+sudo /usr/bin/find "${STAGED_BUNDLE}" -type d -exec /bin/chmod 755 {} +
+sudo /usr/bin/find "${STAGED_BUNDLE}" -type f -exec /bin/chmod 644 {} +
+sudo /bin/chmod 755 "${EXECUTABLE}"
+sudo /usr/bin/xattr -dr com.apple.quarantine "${STAGED_BUNDLE}" 2>/dev/null || true
+sudo /usr/bin/codesign --verify --deep --strict "${STAGED_BUNDLE}"
 
 bootout_launch_agents
 quit_systemwide_app
 quiesce_sotf_daemon
-
 sudo /usr/bin/killall "${HELPER_NAME}" 2>/dev/null || true
+
+if [ -e "${TARGET_BUNDLE}" ] || [ -L "${TARGET_BUNDLE}" ]; then
+    sudo /bin/mv "${TARGET_BUNDLE}" "${PREVIOUS_BUNDLE}"
+fi
+sudo /bin/mv "${STAGED_BUNDLE}" "${TARGET_BUNDLE}"
 for bundle in "${LEGACY_BUNDLES[@]}"; do
     remove_bundle "${bundle}"
 done
-
-# Copy the bundle as a clean replacement instead of merging into any stale
-# directory that the Installer or cp might leave behind.
-echo "Copying driver bundle..."
-sudo /usr/bin/ditto "${DRIVER_SOURCE}" "${TARGET_BUNDLE}"
-
-if [ ! -f "${EXECUTABLE}" ]; then
-    echo "Error: installed HAL executable is missing: ${EXECUTABLE}"
-    exit 1
-fi
-
-echo "Setting driver ownership and permissions..."
-sudo /usr/sbin/chown -R root:wheel "${TARGET_BUNDLE}"
-sudo /usr/bin/find "${TARGET_BUNDLE}" -type d -exec /bin/chmod 755 {} +
-sudo /usr/bin/find "${TARGET_BUNDLE}" -type f -exec /bin/chmod 644 {} +
-sudo /bin/chmod 755 "${EXECUTABLE}"
-sudo /usr/bin/xattr -dr com.apple.quarantine "${TARGET_BUNDLE}" 2>/dev/null || true
-
-if [ ! -x "${EXECUTABLE}" ]; then
-    echo "Error: installed HAL executable is not executable after chmod: ${EXECUTABLE}"
-    exit 1
-fi
-
-# Sign with ad-hoc signature
-echo "Signing driver bundle..."
-sudo /usr/bin/codesign --force --deep --sign - --options runtime "${TARGET_BUNDLE}"
-sudo /usr/bin/codesign --verify --deep "${TARGET_BUNDLE}"
 
 # Restart CoreAudio
 restart_coreaudio
@@ -1012,69 +1012,7 @@ echo "If not visible, try logging out and back in."
 INSTALL_SCRIPT
     chmod +x "$DMG_DIR/install-hal.sh"
 
-    # Uninstall script
-    cat > "$DMG_DIR/uninstall-hal.sh" << 'UNINSTALL_SCRIPT'
-#!/bin/bash
-#
-# Uninstall SotF HAL Driver
-#
-set -euo pipefail
-
-TARGET_DIR="/Library/Audio/Plug-Ins/HAL"
-HELPER_NAME="Core-Audio-Driver-Service.helper"
-DRIVER_BUNDLES=(
-    "${TARGET_DIR}/SotFHAL.driver"
-    "${TARGET_DIR}/sotf.driver"
-    "${TARGET_DIR}/sotf_hal.driver"
-    "${TARGET_DIR}/AutoEQ.driver"
-)
-
-restart_coreaudio() {
-    echo "Restarting CoreAudio..."
-    sudo /usr/bin/killall "${HELPER_NAME}" 2>/dev/null || true
-
-    if sudo /usr/bin/killall coreaudiod 2>/dev/null; then
-        echo "CoreAudio restart requested; launchd will relaunch coreaudiod"
-    else
-        echo "coreaudiod was not running or could not be signalled"
-    fi
-
-    for _ in 1 2 3 4 5; do
-        if /usr/bin/pgrep -x coreaudiod >/dev/null 2>&1; then
-            echo "coreaudiod is running"
-            return 0
-        fi
-        sleep 1
-    done
-
-    echo "Warning: coreaudiod has not relaunched yet"
-}
-
-echo "Uninstalling SotF HAL Driver..."
-
-REMOVED=false
-sudo /usr/bin/killall "${HELPER_NAME}" 2>/dev/null || true
-
-for bundle in "${DRIVER_BUNDLES[@]}"; do
-    if [ -d "${bundle}" ]; then
-        echo "Removing driver bundle: ${bundle}"
-        sudo /bin/rm -rf "${bundle}"
-        REMOVED=true
-    fi
-done
-
-if [ "$REMOVED" = false ]; then
-    echo "HAL driver is not installed."
-    exit 0
-fi
-
-# Restart CoreAudio
-restart_coreaudio
-
-echo ""
-echo "HAL driver uninstalled successfully!"
-UNINSTALL_SCRIPT
-    chmod +x "$DMG_DIR/uninstall-hal.sh"
+    /usr/bin/install -m 755 "$SCRIPT_DIR/uninstall-hal.sh" "$DMG_DIR/uninstall-hal.sh"
 
     log_success "HAL driver scripts created"
 }
@@ -1087,17 +1025,6 @@ create_dmg_file() {
     local dmg_temp="$DMG_DIR/temp.dmg"
 
     rm -f "$dmg_path" "$dmg_temp"
-
-    # Copy HAL scripts to app Resources
-    if $BUILD_HAL;
- then
-        cp "$DMG_DIR/install-hal.sh" "$APP_BUNDLE/Contents/Resources/"
-        cp "$DMG_DIR/uninstall-hal.sh" "$APP_BUNDLE/Contents/Resources/"
-        # Copy standalone driver to Resources if not already there
-        if [ ! -d "$APP_BUNDLE/Contents/Resources/$DRIVER_NAME" ] && [ -d "$DRIVER_BUNDLE" ]; then
-            /usr/bin/ditto "$DRIVER_BUNDLE" "$APP_BUNDLE/Contents/Resources/$DRIVER_NAME"
-        fi
-    fi
 
     # Check if create-dmg is available (prettier DMG)
     if command -v create-dmg &> /dev/null; then
@@ -1736,13 +1663,8 @@ if [ ! -x "${EXECUTABLE}" ]; then
     exit 1
 fi
 
-if /usr/bin/codesign --verify --deep "${TARGET_BUNDLE}" >/dev/null 2>&1; then
-    echo "SotF HAL driver code signature verified"
-else
-    echo "Signing SotF HAL driver with an ad-hoc signature..."
-    /usr/bin/codesign --force --deep --sign - --options runtime "${TARGET_BUNDLE}"
-    /usr/bin/codesign --verify --deep "${TARGET_BUNDLE}"
-fi
+/usr/bin/codesign --verify --deep --strict "${TARGET_BUNDLE}"
+echo "SotF HAL driver code signature verified"
 
 restart_coreaudio
 echo "SotF HAL driver installed successfully"
@@ -1959,12 +1881,15 @@ main() {
     setup_systemwide_bundle
     create_app_bundle
     set_package_architecture
+    if $BUILD_DMG && $BUILD_HAL; then
+        create_hal_scripts
+        cp "$DMG_DIR/install-hal.sh" "$DMG_DIR/uninstall-hal.sh" "$APP_BUNDLE/Contents/Resources/"
+    fi
     sign_release_payloads
 
     if $BUILD_DMG; then
         # Legacy DMG build
         create_readme
-        create_hal_scripts
         create_dmg_file
 
         log_info "=========================================="

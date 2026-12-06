@@ -29,7 +29,7 @@ OS audio apps → Swift HAL Driver → shared memory → daemon (read) → plugi
 ```
 
 On Linux/Windows the daemon captures through the cpal-backed driver
-(`SOTF_CAPTURE_DEVICE` selects the endpoint, default input otherwise);
+(`SOTF_CAPTURE_DEVICE` selects the input; Windows requires a unique full name);
 `NullDriver` remains as the status-only fallback (`SOTF_SYSTEMWIDE_DRIVER=null`).
 
 ## IPC
@@ -45,7 +45,7 @@ Clients: Swift menubar app (`configbar/`), GPUI configbar, CLI tools.
 
 - macOS: requires `--features hal` for HAL audio capture
 - Linux: cpal capture driver (PipeWire monitor source via default input)
-- Windows: cpal capture driver (WASAPI capture endpoint; render-endpoint loopback is not exposed via cpal -- system-audio capture needs a virtual-cable device via `SOTF_CAPTURE_DEVICE`)
+- Windows: cpal capture driver (WASAPI capture endpoint; set `SOTF_CAPTURE_DEVICE` to the full recording endpoint name of a virtual cable and select a separate playback device)
 - All platforms: daemon compiles and runs; `NullDriver` is the status-only fallback
 
 ## Dependencies

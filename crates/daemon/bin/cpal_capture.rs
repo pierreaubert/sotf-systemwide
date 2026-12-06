@@ -10,10 +10,9 @@
 //!   microphone, never the system mix, so unguarded default capture
 //!   would feed the room back into the speakers; see
 //!   [`CaptureSelection`].
-//! - Windows: `cpal` opens the WASAPI default input (or selected endpoint).
-//!   WASAPI render-endpoint loopback is not exposed through `cpal`, so
-//!   system-audio capture needs a virtual-cable/monitor device named via
-//!   `SOTF_CAPTURE_DEVICE`.
+//! - Windows: open the recording side of the configured virtual cable.
+//!   Using an independent cable keeps the daemon's playback out of its
+//!   own capture stream. With no configured input the driver stays idle.
 //! - macOS without the `hal` feature: only via `SOTF_SYSTEMWIDE_DRIVER=cpal`,
 //!   then the default input (microphone/line-in); the manager default there
 //!   is `NullDriver`.
@@ -37,11 +36,37 @@ use driver_common::{
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-/// Environment override selecting the capture endpoint by name substring
-/// (case-insensitive). Unset or empty means the default input device.
+#[derive(Debug, Default)]
+struct CaptureDiagnostics {
+    xruns: AtomicU64,
+    fatal_kind: AtomicU8,
+}
+
+// The callback only records atomics; the control thread reports these events.
+fn record_capture_error(
+    kind: cpal::ErrorKind,
+    failed: &AtomicBool,
+    diagnostics: &CaptureDiagnostics,
+) {
+    if kind == cpal::ErrorKind::Xrun {
+        diagnostics.xruns.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let code = match kind {
+        cpal::ErrorKind::DeviceNotAvailable => 1,
+        cpal::ErrorKind::StreamInvalidated => 2,
+        cpal::ErrorKind::HostUnavailable => 3,
+        cpal::ErrorKind::BackendError => 4,
+        _ => 5,
+    };
+    diagnostics.fatal_kind.store(code, Ordering::Release);
+    failed.store(true, Ordering::Release);
+}
+
+/// Select the capture endpoint. Windows requires the full recording endpoint name.
 pub const CAPTURE_DEVICE_ENV: &str = "SOTF_CAPTURE_DEVICE";
 
 const MIN_SAMPLE_RATE: u32 = 8_000;
@@ -131,14 +156,14 @@ struct CaptureState {
 pub enum CaptureSelection {
     /// Historical behavior: `SOTF_CAPTURE_DEVICE` or the default
     /// input. Used for the explicit `SOTF_SYSTEMWIDE_DRIVER=cpal`
-    /// escape hatch and non-Linux platforms.
+    /// escape hatch on Linux and macOS.
     Legacy,
     /// Capture from exactly this enumerated device name.
     #[cfg_attr(
-        not(any(target_os = "linux", test)),
+        not(any(target_os = "linux", target_os = "windows", test)),
         expect(
             dead_code,
-            reason = "Exact system-audio routing is selected by the Linux driver manager"
+            reason = "Exact system-audio routing is selected on Linux and Windows"
         )
     )]
     Device(String),
@@ -147,10 +172,10 @@ pub enum CaptureSelection {
     /// reports the driver as not installed instead of capturing a
     /// microphone by mistake.
     #[cfg_attr(
-        not(any(target_os = "linux", test)),
+        not(any(target_os = "linux", target_os = "windows", test)),
         expect(
             dead_code,
-            reason = "Exact system-audio routing is selected by the Linux driver manager"
+            reason = "Exact system-audio routing is selected on Linux and Windows"
         )
     )]
     Inactive(String),
@@ -163,6 +188,7 @@ pub struct CpalCaptureDriver {
     queue_capacity_samples: Arc<AtomicUsize>,
     overflow_drops: Arc<AtomicU64>,
     stream_failed: Arc<AtomicBool>,
+    diagnostics: Arc<CaptureDiagnostics>,
     next_reconnect: Instant,
     stream: Option<Stream>,
 }
@@ -182,7 +208,12 @@ impl std::fmt::Debug for CpalCaptureDriver {
 impl CpalCaptureDriver {
     /// Create an uninitialized driver with device-default format wants.
     pub fn new() -> Self {
-        Self::with_selection(CaptureSelection::Legacy)
+        #[cfg(target_os = "windows")]
+        let selection =
+            windows_capture_selection(std::env::var(CAPTURE_DEVICE_ENV).ok().as_deref());
+        #[cfg(not(target_os = "windows"))]
+        let selection = CaptureSelection::Legacy;
+        Self::with_selection(selection)
     }
 
     /// Create a driver bound to a manager-resolved endpoint decision.
@@ -208,6 +239,7 @@ impl CpalCaptureDriver {
             )),
             overflow_drops: Arc::new(AtomicU64::new(0)),
             stream_failed: Arc::new(AtomicBool::new(false)),
+            diagnostics: Arc::new(CaptureDiagnostics::default()),
             next_reconnect: Instant::now(),
             stream: None,
         }
@@ -254,6 +286,36 @@ impl CpalCaptureDriver {
         self.queue_capacity_samples
             .store(capacity, Ordering::Relaxed);
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_capture_selection(name: Option<&str>) -> CaptureSelection {
+    match name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => CaptureSelection::Device(name.to_owned()),
+        None => CaptureSelection::Inactive(format!(
+            "set {CAPTURE_DEVICE_ENV} to the Windows recording endpoint of the virtual cable"
+        )),
+    }
+}
+
+fn select_named_device<T>(devices: Vec<(T, String)>, wanted: &str, legacy: bool) -> Option<T> {
+    if legacy {
+        let needle = wanted.to_ascii_lowercase();
+        let index = devices
+            .iter()
+            .position(|(_, name)| name == wanted)
+            .or_else(|| {
+                devices
+                    .iter()
+                    .position(|(_, name)| name.to_ascii_lowercase().contains(&needle))
+            })?;
+        return devices.into_iter().nth(index).map(|(device, _)| device);
+    }
+    let mut matches = devices
+        .into_iter()
+        .filter(|(_, name)| name.eq_ignore_ascii_case(wanted));
+    let (device, _) = matches.next()?;
+    matches.next().is_none().then_some(device)
 }
 
 impl Default for CpalCaptureDriver {
@@ -404,6 +466,7 @@ fn build_stream_for_format<T>(
     capacity: Arc<AtomicUsize>,
     drops: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
+    diagnostics: Arc<CaptureDiagnostics>,
     convert: fn(T) -> f32,
 ) -> Result<Stream, cpal::Error>
 where
@@ -414,9 +477,7 @@ where
     device.build_input_stream(
         *config,
         move |data: &[T], _| callback(data),
-        move |_error| {
-            failed.store(true, Ordering::Release);
-        },
+        move |error| record_capture_error(error.kind(), &failed, &diagnostics),
         None,
     )
 }
@@ -429,21 +490,32 @@ fn build_stream(
     capacity: Arc<AtomicUsize>,
     drops: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
+    diagnostics: Arc<CaptureDiagnostics>,
 ) -> Result<Stream, cpal::Error> {
     // `SampleFormat` is non-exhaustive, so the wildcard arm is required: a
     // future format degrades to "unsupported config" instead of breaking the
     // match.
     match format {
-        SampleFormat::I8 => {
-            build_stream_for_format::<i8>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
-        SampleFormat::I16 => {
-            build_stream_for_format::<i16>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
+        SampleFormat::I8 => build_stream_for_format::<i8>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
+        SampleFormat::I16 => build_stream_for_format::<i16>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
         SampleFormat::I24 => build_stream_for_format::<cpal::I24>(
             device,
             config,
@@ -451,28 +523,49 @@ fn build_stream(
             capacity,
             drops,
             failed,
+            diagnostics,
             |s| s.to_sample(),
         ),
-        SampleFormat::I32 => {
-            build_stream_for_format::<i32>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
-        SampleFormat::I64 => {
-            build_stream_for_format::<i64>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
-        SampleFormat::U8 => {
-            build_stream_for_format::<u8>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
-        SampleFormat::U16 => {
-            build_stream_for_format::<u16>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
+        SampleFormat::I32 => build_stream_for_format::<i32>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
+        SampleFormat::I64 => build_stream_for_format::<i64>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
+        SampleFormat::U8 => build_stream_for_format::<u8>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
+        SampleFormat::U16 => build_stream_for_format::<u16>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
         SampleFormat::U24 => build_stream_for_format::<cpal::U24>(
             device,
             config,
@@ -480,28 +573,49 @@ fn build_stream(
             capacity,
             drops,
             failed,
+            diagnostics,
             |s| s.to_sample(),
         ),
-        SampleFormat::U32 => {
-            build_stream_for_format::<u32>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
-        SampleFormat::U64 => {
-            build_stream_for_format::<u64>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
-        SampleFormat::F32 => {
-            build_stream_for_format::<f32>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
-        SampleFormat::F64 => {
-            build_stream_for_format::<f64>(device, config, queue, capacity, drops, failed, |s| {
-                s.to_sample()
-            })
-        }
+        SampleFormat::U32 => build_stream_for_format::<u32>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
+        SampleFormat::U64 => build_stream_for_format::<u64>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
+        SampleFormat::F32 => build_stream_for_format::<f32>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
+        SampleFormat::F64 => build_stream_for_format::<f64>(
+            device,
+            config,
+            queue,
+            capacity,
+            drops,
+            failed,
+            diagnostics,
+            |s| s.to_sample(),
+        ),
         _ => Err(cpal::ErrorKind::UnsupportedConfig.into()),
     }
 }
@@ -561,7 +675,6 @@ impl AudioDriver for CpalCaptureDriver {
 
         let device = match wanted_device {
             Some(wanted) => {
-                let needle = wanted.to_ascii_lowercase();
                 let found = host.input_devices().ok().and_then(|devices| {
                     let named: Vec<_> = devices
                         .filter_map(|device| {
@@ -571,21 +684,17 @@ impl AudioDriver for CpalCaptureDriver {
                                 .map(|description| (device, description.name().to_string()))
                         })
                         .collect();
-                    // Exact enumerated name wins so a resolved device
-                    // cannot be shadowed by an earlier substring match.
-                    named
-                        .iter()
-                        .position(|(_, name)| name == &wanted)
-                        .or_else(|| {
-                            named
-                                .iter()
-                                .position(|(_, name)| name.to_ascii_lowercase().contains(&needle))
-                        })
-                        .and_then(|index| named.into_iter().nth(index))
-                        .map(|(device, _)| device)
+                    select_named_device(named, &wanted, self.selection == CaptureSelection::Legacy)
                 });
                 match found {
                     Some(device) => device,
+                    None if matches!(self.selection, CaptureSelection::Device(_)) => {
+                        log::warn!(
+                            "[CpalCapture] No unique input named '{wanted}'; waiting for endpoint"
+                        );
+                        self.state.lock().initialized = true;
+                        return Ok(());
+                    }
                     None => {
                         return Err(DriverError::invalid_config(
                             "capture_device",
@@ -732,6 +841,7 @@ impl AudioDriver for CpalCaptureDriver {
             Arc::clone(&self.queue_capacity_samples),
             Arc::clone(&self.overflow_drops),
             Arc::clone(&self.stream_failed),
+            Arc::clone(&self.diagnostics),
         ) {
             Ok(stream) => {
                 {
@@ -922,8 +1032,24 @@ impl AudioDriver for CpalCaptureDriver {
     }
 
     fn poll_config_change(&mut self) -> Option<DriverConfig> {
+        let xruns = self.diagnostics.xruns.swap(0, Ordering::AcqRel);
+        if xruns > 0 {
+            log::warn!("[CpalCapture] {xruns} capture discontinuity event(s); keeping stream open");
+        }
+        let fatal = self.diagnostics.fatal_kind.swap(0, Ordering::AcqRel);
+        if fatal != 0 {
+            let kind = match fatal {
+                1 => "DeviceNotAvailable",
+                2 => "StreamInvalidated",
+                3 => "HostUnavailable",
+                4 => "BackendError",
+                _ => "other",
+            };
+            log::warn!("[CpalCapture] Fatal capture stream event: {kind}; reconnecting");
+        }
         let now = Instant::now();
-        let needs_reconnect = self.state.lock().initialized
+        let needs_reconnect = !matches!(self.selection, CaptureSelection::Inactive(_))
+            && self.state.lock().initialized
             && (self.stream.is_none() || self.stream_failed.load(Ordering::Acquire));
         if needs_reconnect && now >= self.next_reconnect {
             // Reconnect is control-thread work. Callback errors publish only
@@ -967,6 +1093,30 @@ impl Drop for CpalCaptureDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_capture_requires_a_named_endpoint_and_never_falls_back_to_the_mic() {
+        for missing in [None, Some(""), Some("  ")] {
+            let mut driver = CpalCaptureDriver::with_selection(windows_capture_selection(missing));
+            driver.initialize().unwrap();
+            assert!(!driver.status().driver_installed);
+            assert!(driver.stream.is_none());
+            assert!(driver.poll_config_change().is_none());
+        }
+        assert_eq!(
+            windows_capture_selection(Some("  Cable Output  ")),
+            CaptureSelection::Device("Cable Output".into())
+        );
+        let inputs = vec![
+            (0, "Cable Output Microphone".into()),
+            (1, "Cable Output".into()),
+        ];
+        assert_eq!(select_named_device(inputs, "cable output", false), Some(1));
+        let unplugged = vec![(0, "Cable Output Microphone".into())];
+        assert_eq!(select_named_device(unplugged, "Cable Output", false), None);
+        let ambiguous = vec![(0, "Cable Output".into()), (1, "Cable Output".into())];
+        assert_eq!(select_named_device(ambiguous, "Cable Output", false), None);
+    }
 
     #[test]
     fn rejects_out_of_range_config_with_field_names() {
@@ -1120,6 +1270,67 @@ mod tests {
     }
 
     #[test]
+    fn callback_samples_reach_engine_dsp_and_device_free_output() {
+        use sotf_audio::manager::AudioEngineManager;
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+
+        let driver = CpalCaptureDriver::new();
+        driver.state.lock().installed = true;
+        let source = driver.capture_source().expect("capture source");
+        let mut callback = make_input_callback(
+            Arc::clone(&driver.queue),
+            Arc::clone(&driver.queue_capacity_samples),
+            Arc::clone(&driver.overflow_drops),
+            2,
+            |sample: i16| sample.to_sample::<f32>(),
+        );
+        let mut manager = AudioEngineManager::new();
+        manager
+            .start_driver_playback_with_source(
+                None,
+                vec![sotf_audio::PluginConfig::new(
+                    "gain",
+                    serde_json::json!({"gain_db": -6.020599913279624}),
+                )],
+                2,
+                48_000,
+                128,
+                2,
+                sotf_audio::SinkType::LabNull,
+                Some(source),
+            )
+            .expect("start capture pipeline");
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let producer = std::thread::spawn(move || {
+            let mut pcm = [0_i16; 256];
+            for frame in pcm.chunks_exact_mut(2) {
+                frame.copy_from_slice(&[16_384, -8_192]);
+            }
+            while !worker_stop.load(Ordering::Acquire) {
+                callback(&pcm);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let observed = loop {
+            let peak = manager.get_engine_state().playback_peak_max_linear;
+            if peak > 0.01 || Instant::now() >= deadline {
+                break peak;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        stop.store(true, Ordering::Release);
+        producer.join().expect("producer joined");
+        manager.stop().expect("pipeline stopped");
+        assert!(
+            (observed - 0.25).abs() < 0.001,
+            "expected callback PCM through gain, peak={observed}"
+        );
+    }
+
+    #[test]
     fn engine_source_drains_the_actual_capture_queue_and_rejects_geometry_drift() {
         let driver = CpalCaptureDriver::new();
         driver.state.lock().installed = true;
@@ -1138,6 +1349,40 @@ mod tests {
         assert_eq!(source.read_frames(&mut output, geometry), 2);
         assert_eq!(output, [0.25, -0.5, 0.75, -1.0]);
         assert_eq!(source.available_frames(), 0);
+    }
+
+    #[test]
+    fn transient_capture_xrun_keeps_queue_available_but_device_loss_invalidates_it() {
+        let driver = CpalCaptureDriver::new();
+        driver.state.lock().installed = true;
+        let source = driver.capture_source().unwrap();
+        driver.push_test_samples(&[0.25, -0.5]);
+        record_capture_error(
+            cpal::ErrorKind::Xrun,
+            &driver.stream_failed,
+            &driver.diagnostics,
+        );
+        assert_eq!(driver.diagnostics.xruns.load(Ordering::Acquire), 1);
+        assert!(!driver.stream_failed.load(Ordering::Acquire));
+        let mut pcm = [0.0; 2];
+        assert_eq!(source.read_frames(&mut pcm, source.configuration()), 1);
+        assert_eq!(pcm, [0.25, -0.5]);
+        driver.push_test_samples(&[0.75, -1.0]);
+        record_capture_error(
+            cpal::ErrorKind::DeviceNotAvailable,
+            &driver.stream_failed,
+            &driver.diagnostics,
+        );
+        assert!(driver.stream_failed.load(Ordering::Acquire));
+        assert_eq!(driver.diagnostics.fatal_kind.load(Ordering::Acquire), 1);
+        record_capture_error(
+            cpal::ErrorKind::Xrun,
+            &driver.stream_failed,
+            &driver.diagnostics,
+        );
+        assert!(driver.stream_failed.load(Ordering::Acquire));
+        assert_eq!(source.available_frames(), 0);
+        assert_eq!(source.read_frames(&mut pcm, source.configuration()), 0);
     }
 
     #[test]

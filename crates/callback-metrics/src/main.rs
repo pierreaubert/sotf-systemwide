@@ -8,6 +8,12 @@
 mod allocation;
 mod clock;
 
+#[cfg(test)]
+#[path = "../../daemon/bin/pipewire_capture/pcm.rs"]
+mod pipewire_pcm;
+#[cfg(test)]
+mod pipewire_tests;
+
 #[expect(
     dead_code,
     reason = "The standalone probe imports the complete production driver without opening devices."

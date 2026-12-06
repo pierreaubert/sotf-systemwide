@@ -237,16 +237,18 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "autoeq-artifacts"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "autoeq-core",
+ "serde",
+ "serde_json",
  "sha2",
  "tempfile",
 ]
 
 [[package]]
 name = "autoeq-core"
-version = "0.5.12"
+version = "0.5.15"
 dependencies = [
  "libm",
  "log",
@@ -263,7 +265,7 @@ dependencies = [
 
 [[package]]
 name = "autoeq-fir"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "autoeq-core",
  "hound",
@@ -275,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "autoeq-measurements"
-version = "0.5.5"
+version = "0.5.7"
 dependencies = [
  "async-trait",
  "autoeq-core",
@@ -296,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "autoeq-objective"
-version = "0.5.0"
+version = "0.5.3"
 dependencies = [
  "autoeq-core",
  "autoeq-measurements",
@@ -314,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "autoeq-optim"
-version = "0.5.64"
+version = "0.5.68"
 dependencies = [
  "autoeq-core",
  "autoeq-measurements",
@@ -338,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "autoeq-optim-types"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "autoeq-core",
  "schemars",
@@ -2208,8 +2210,8 @@ dependencies = [
 
 [[package]]
 name = "math-optimisation"
-version = "0.5.15"
-source = "git+https://github.com/pierreaubert/math-audio?rev=df9d84095835ace6af4b8a2b79bd65c6a5250cf6#df9d84095835ace6af4b8a2b79bd65c6a5250cf6"
+version = "0.6.0"
+source = "git+https://github.com/pierreaubert/math-audio?rev=39487574616e2a8f6a54d41056f101c81e06d7aa#39487574616e2a8f6a54d41056f101c81e06d7aa"
 dependencies = [
  "chacha20",
  "clap",
@@ -2237,10 +2239,9 @@ dependencies = [
 [[package]]
 name = "math-test-functions"
 version = "0.5.4"
-source = "git+https://github.com/pierreaubert/math-audio?rev=df9d84095835ace6af4b8a2b79bd65c6a5250cf6#df9d84095835ace6af4b8a2b79bd65c6a5250cf6"
+source = "git+https://github.com/pierreaubert/math-audio?rev=39487574616e2a8f6a54d41056f101c81e06d7aa#39487574616e2a8f6a54d41056f101c81e06d7aa"
 dependencies = [
  "clap",
- "directories",
  "ndarray",
 ]
 
@@ -3294,7 +3295,7 @@ dependencies = [
 
 [[package]]
 name = "roomeq-analysis"
-version = "0.5.10"
+version = "0.5.12"
 dependencies = [
  "autoeq-core",
  "hound",
@@ -3315,7 +3316,7 @@ dependencies = [
 
 [[package]]
 name = "roomeq-dsp"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "math-iir-fir",
  "roomeq-model",
@@ -3324,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "roomeq-engine"
-version = "0.5.84"
+version = "0.5.87"
 dependencies = [
  "autoeq-core",
  "autoeq-fir",
@@ -3355,7 +3356,7 @@ dependencies = [
 
 [[package]]
 name = "roomeq-export"
-version = "0.5.9"
+version = "0.5.11"
 dependencies = [
  "anyhow",
  "autoeq-core",
@@ -3371,13 +3372,12 @@ dependencies = [
 
 [[package]]
 name = "roomeq-model"
-version = "0.5.15"
+version = "0.5.19"
 dependencies = [
  "autoeq-core",
  "autoeq-optim-types",
  "log",
  "ndarray",
- "num_cpus",
  "schemars",
  "serde",
  "serde_json",
@@ -3386,7 +3386,7 @@ dependencies = [
 
 [[package]]
 name = "roomeq-quality"
-version = "0.5.62"
+version = "0.5.63"
 dependencies = [
  "autoeq-core",
  "hound",
@@ -3403,7 +3403,7 @@ dependencies = [
 
 [[package]]
 name = "roomeq-workflow"
-version = "0.5.36"
+version = "0.5.39"
 dependencies = [
  "anyhow",
  "autoeq-artifacts",
@@ -4047,7 +4047,6 @@ dependencies = [
  "clap",
  "cpal",
  "crossbeam",
- "ctrlc",
  "directories",
  "driver-common",
  "driver-hal",
@@ -4101,6 +4100,7 @@ version = "0.6.0"
 dependencies = [
  "arc-swap",
  "audioadapter-buffers",
+ "bytemuck",
  "chrono",
  "clap",
  "gpui-builder",
@@ -4697,7 +4697,6 @@ dependencies = [
  "chrono",
  "clap",
  "cpal",
- "ctrlc",
  "directories",
  "driver-hal",
  "env_logger",

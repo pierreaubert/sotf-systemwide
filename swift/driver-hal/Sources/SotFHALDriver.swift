@@ -357,9 +357,7 @@ final class DriverState {
         EncryptionKeyManager.shared.reloadFromCurrentEnvironment()
         transportSessionPath = nextPath
         requestedSessionPath = nil
-        initRetryLock.lock()
         _lastInitRetry = 0
-        initRetryLock.unlock()
         halLog("[MAINT] retired previous console audio session")
         return true
     }
@@ -409,7 +407,6 @@ final class DriverState {
     // after the daemon comes up. This cooldown lets us retry at most once
     // per second without doing filesystem/mmap work on the audio thread.
     private var _lastInitRetry: Double = 0  // monotonic seconds
-    private let initRetryLock = NSLock()
     private let maintenanceQueue = DispatchQueue(label: "org.spinorama.sotf-hal.maintenance")
     private var maintenanceTimer: DispatchSourceTimer?
     private let configurationLock = NSLock()
@@ -502,7 +499,7 @@ final class DriverState {
     /// This control-thread lock also serializes media-key updates with slot publication.
     func initializeSharedAudio(
         _ audio: SharedAudioBuffer, sampleRate: UInt32, bufferFrames: UInt32,
-        channelCount: UInt32, publishSlot: UInt32? = nil
+        channelCount: UInt32, publish: (Bool) -> Void = { _ in }
     ) -> Bool {
         volumeLock.lock()
         defer { volumeLock.unlock() }
@@ -516,42 +513,8 @@ final class DriverState {
             _outputMuted = volume.muted
             _publishedVolumeGeneration = volume.generation
         }
-        if let publishSlot { sotf_atomic_store_u32(&activeSharedAudioSlot, publishSlot) }
+        publish(initialized)
         return initialized
-    }
-
-    /// Attempt to re-initialise shared memory if we're not connected.
-    /// Throttled to one call per second. Safe to call from any thread.
-    func attemptInitRetryIfNeeded() {
-        let slot = sotf_atomic_load_u32(&activeSharedAudioSlot)
-        let acquired = slot == 0 ? sotf_cipher_try_write(&sharedAudioSlot0Readers)
-            : sotf_cipher_try_write(&sharedAudioSlot1Readers)
-        guard acquired else { return }
-        defer {
-            if slot == 0 { sotf_cipher_end_write(&sharedAudioSlot0Readers) }
-            else { sotf_cipher_end_write(&sharedAudioSlot1Readers) }
-        }
-        let sharedAudio = sharedAudioSlots[Int(slot)]
-        if sharedAudio.isConnected { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        initRetryLock.lock()
-        let should = (now - _lastInitRetry) > 1.0
-        if should {
-            _lastInitRetry = now
-        }
-        initRetryLock.unlock()
-        if !should {
-            return
-        }
-        halLog("[RETRY] sharedAudio not connected, attempting re-initialise")
-        let configuration = activeConfiguration()
-        let ok = initializeSharedAudio(sharedAudio,
-            sampleRate: UInt32(configuration.sampleRate),
-            bufferFrames: configuration.bufferFrames,
-            channelCount: configuration.channelCount
-        )
-        halLog("[RETRY] sharedAudio.initialize -> \(ok), isConnected=\(sharedAudio.isConnected)")
-        if ok { sotf_atomic_store_u32(&callbackSessionEnabled, 1) }
     }
 
     func startMaintenanceTasks() {
@@ -571,34 +534,47 @@ final class DriverState {
         }
     }
 
-    /// Replace an orphaned mmap without waiting for long-lived CoreAudio
-    /// clients to stop. The inactive slot is prepared first, then published;
-    /// it is never reused until callbacks pinned to that generation drain.
-    func handoffStaleSharedAudioMappingIfNeeded() -> Bool {
+    /// Only the maintenance queue prepares mappings. Callbacks can keep using
+    /// the active slot (including local loopback) while the daemon reconnects.
+    /// Returns true when configuration processing should wait for the next tick.
+    @discardableResult
+    func maintainSharedAudioMapping() -> Bool {
         let activeSlot = sotf_atomic_load_u32(&activeSharedAudioSlot)
         let activeAudio = sharedAudioSlots[Int(activeSlot)]
-        guard activeAudio.isConnected && !activeAudio.backingFileIsCurrent() else {
-            return false
-        }
+        let wasConnected = activeAudio.isConnected
+        if wasConnected && activeAudio.backingFileIsCurrent() { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !wasConnected && now - _lastInitRetry < 1.0 { return true }
 
         let replacementSlot: UInt32 = activeSlot == 0 ? 1 : 0
         let acquired = replacementSlot == 0 ? sotf_cipher_try_write(&sharedAudioSlot0Readers)
             : sotf_cipher_try_write(&sharedAudioSlot1Readers)
         guard acquired else { return true }
-        defer {
-            if replacementSlot == 0 { sotf_cipher_end_write(&sharedAudioSlot0Readers) }
-            else { sotf_cipher_end_write(&sharedAudioSlot1Readers) }
-        }
-
+        if !wasConnected { _lastInitRetry = now }
         let replacement = sharedAudioSlots[Int(replacementSlot)]
         replacement.closeSharedMemory()
         let configuration = activeConfiguration()
-        _ = initializeSharedAudio(replacement,
+        let connected = initializeSharedAudio(replacement,
             sampleRate: UInt32(configuration.sampleRate),
             bufferFrames: configuration.bufferFrames,
-            channelCount: configuration.channelCount, publishSlot: replacementSlot
-        )
-        halLog("[MAINT] published shared-memory mapping generation \(replacementSlot)")
+            channelCount: configuration.channelCount
+        ) { initialized in
+            // Release the writer before making this slot visible to callbacks.
+            if replacementSlot == 0 { sotf_cipher_end_write(&sharedAudioSlot0Readers) }
+            else { sotf_cipher_end_write(&sharedAudioSlot1Readers) }
+            if wasConnected || initialized {
+                // Retire an orphan even if the daemon hasn't recreated its file.
+                sotf_atomic_store_u32(&activeSharedAudioSlot, replacementSlot)
+            }
+        }
+        if connected {
+            sessionLock.lock()
+            if requestedSessionPath == nil { sotf_atomic_store_u32(&callbackSessionEnabled, 1) }
+            sessionLock.unlock()
+            halLog("[MAINT] attached shared-memory mapping in slot \(replacementSlot)")
+        } else if wasConnected {
+            halLog("[MAINT] retired orphaned shared-memory mapping")
+        }
         return true
     }
 
@@ -610,14 +586,13 @@ final class DriverState {
         }
 
         guard reconcileConsoleSession() else { return }
-        attemptInitRetryIfNeeded()
 
         // Key discovery and reload perform filesystem I/O and must stay off the
         // CoreAudio callback. Cipher publication pins readers to immutable slots;
         // replacement and final reclamation remain on this maintenance queue.
         _ = EncryptionKeyManager.shared.checkAndReload()
 
-        if handoffStaleSharedAudioMappingIfNeeded() {
+        if maintainSharedAudioMapping() {
             return
         }
         let lease = acquireSharedAudioForCallback()

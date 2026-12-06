@@ -24,7 +24,8 @@ def sources():
              "crates/callback-metrics/Cargo.toml", "crates/callback-metrics/src/main.rs",
              "crates/callback-metrics/src/allocation.rs", "crates/callback-metrics/src/clock.rs",
              "scripts/bench-cpal-capture.sh", "scripts/bench_cpal_capture.py"]
-    return {path: digest(ROOT / path) for path in paths}
+    lock = Path(os.environ.get("CARGO_RESOLVER_LOCKFILE_PATH", "Cargo.lock"))
+    return {path: digest(ROOT / (lock if path == "Cargo.lock" else path)) for path in paths}
 
 
 def validate(report):
@@ -49,9 +50,10 @@ def validate(report):
             raise ValueError(f"capture closure allocated or freed memory: {shape}")
         if case["observer_canary_allocations"] <= 0 or case["observer_canary_deallocations"] <= 0:
             raise ValueError(f"inactive allocation observer: {shape}")
-        times = [case[key] for key in ("p50_ns", "p95_ns", "p99_ns", "max_ns")]
-        if any(type(value) is not int or value < 0 for value in times) or times != sorted(times):
-            raise ValueError(f"invalid capture timing distribution: {shape}")
+        for prefix in ("", "thread_cpu_"):
+            times = [case[prefix + key] for key in ("p50_ns", "p95_ns", "p99_ns", "max_ns")]
+            if any(type(value) is not int or value < 0 for value in times) or times != sorted(times):
+                raise ValueError(f"invalid capture timing distribution: {shape} ({prefix or 'wall'})")
     if seen != expected:
         raise ValueError("incomplete capture geometry/format/mode matrix")
 
@@ -59,7 +61,13 @@ def validate(report):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--sample-rate", type=int, default=48_000,
+                        help="reference sample rate in Hz for the callback period (default 48000)")
+    parser.add_argument("--enforce-period", action="store_true",
+                        help="exit with an error if any measured wall time exceeds its period")
     args = parser.parse_args()
+    if args.sample_rate <= 0:
+        parser.error("--sample-rate must be positive")
     default = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "cpal-callback-metrics"
     output = args.output_dir or Path(os.environ.get("SOTF_CPAL_METRICS_DIR", str(default)))
     if not output.is_absolute():
@@ -92,6 +100,13 @@ def main():
         raise RuntimeError(f"capture benchmark sources changed: {', '.join(changed)}; no qualified report")
     report = json.loads(raw.read_text(encoding="utf-8"))
     validate(report)
+    for case in report["cases"]:
+        period_ns = case["frames"] * 1_000_000_000 // args.sample_rate
+        case["period_ns"] = period_ns
+        case["exceeded_period"] = case["max_ns"] > period_ns
+    missed = sum(case["exceeded_period"] for case in report["cases"])
+    report.update(reference_sample_rate_hz=args.sample_rate, cases_exceeding_period=missed,
+                  enforce_period=args.enforce_period)
     report.update(created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                   host=platform.platform(), profile="release", source_sha256=after,
                   rustc=subprocess.check_output(["rustc", "--version"], text=True).strip(),
@@ -108,7 +123,10 @@ def main():
     temporary = output / "report.json.tmp"
     temporary.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     temporary.replace(final)
-    print(f"Validated {len(report['cases'])} capture cases; wrote {final}")
+    print(f"{missed} of {len(report['cases'])} capture cases exceeded their reference period "
+          f"at {args.sample_rate} Hz. Wrote {final}")
+    if args.enforce_period and missed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

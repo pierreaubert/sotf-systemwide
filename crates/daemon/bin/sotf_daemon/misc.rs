@@ -622,6 +622,39 @@ pub(super) fn scaled_buffer_frames_for_rate_change(
     scaled.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES)
 }
 
+fn output_identifier_is_enumerated(devices: &[Value], identifier: &str) -> bool {
+    let id_count = devices
+        .iter()
+        .filter(|device| device.get("id").and_then(Value::as_str) == Some(identifier))
+        .count();
+    if id_count > 0 {
+        return id_count == 1;
+    }
+    let names: Vec<_> = devices
+        .iter()
+        .filter_map(|device| device.get("name").and_then(Value::as_str))
+        .collect();
+    let stripped = sotf_audio::devices::strip_asio_prefix(identifier);
+    let exact_count = names
+        .iter()
+        .filter(|name| name.eq_ignore_ascii_case(identifier) || name.eq_ignore_ascii_case(stripped))
+        .count();
+    if exact_count > 0 {
+        return exact_count == 1;
+    }
+    #[cfg(any(target_os = "windows", test))]
+    if !sotf_audio::devices::is_asio_device(identifier) {
+        let wasapi: Vec<_> = names
+            .iter()
+            .copied()
+            .filter(|name| !sotf_audio::devices::is_asio_device(name))
+            .collect();
+        return sotf_audio::devices::resolve_windows_legacy_device_name(&wasapi, identifier)
+            .is_some();
+    }
+    false
+}
+
 /// Poll device enumeration until `name` appears, the timeout expires, or
 /// `keep_going` reports shutdown. Returns true only when the device was
 /// observed. Enumeration errors count as "absent" and keep polling.
@@ -636,9 +669,7 @@ pub(super) fn wait_for_output_device(
             return false;
         }
         if let Ok(devices) = list_audio_devices()
-            && devices
-                .iter()
-                .any(|device| device.get("name").and_then(Value::as_str) == Some(name))
+            && output_identifier_is_enumerated(&devices, name)
         {
             return true;
         }
@@ -676,6 +707,9 @@ pub(super) fn clarify_device_absence_error(
         Ok(devices) => devices,
         Err(_) => return engine_error.to_string(),
     };
+    if output_identifier_is_enumerated(&enumerated, desired) {
+        return engine_error.to_string();
+    }
     let names: Vec<&str> = enumerated
         .iter()
         .filter_map(|device| device.get("name").and_then(Value::as_str))
@@ -707,13 +741,18 @@ pub(super) fn device_is_enumerated(name: &str, enumerated_names: &[&str]) -> boo
     let stripped = sotf_audio::devices::strip_asio_prefix(name);
     enumerated_names
         .iter()
-        .any(|candidate| *candidate == name || *candidate == stripped)
+        .filter(|candidate| {
+            candidate.eq_ignore_ascii_case(name) || candidate.eq_ignore_ascii_case(stripped)
+        })
+        .count()
+        == 1
 }
 
 /// One enumerated output device for fallback selection.
 #[derive(Clone, Debug)]
 pub(super) struct FallbackCandidate {
     pub(super) name: String,
+    pub(super) id: Option<String>,
     pub(super) is_default: bool,
 }
 
@@ -792,6 +831,7 @@ fn enumerate_fallback_candidates() -> Option<Vec<FallbackCandidate>> {
         };
         candidates.push(FallbackCandidate {
             name: name.to_string(),
+            id: device.get("id").and_then(Value::as_str).map(str::to_owned),
             is_default: device
                 .get("is_default")
                 .and_then(Value::as_bool)
@@ -846,6 +886,29 @@ fn resolve_effective_output_device_with_candidates(
             fallback: None,
         };
     };
+    let matches_id: Vec<_> = candidates
+        .iter()
+        .filter(|candidate| candidate.id.as_deref() == Some(desired))
+        .collect();
+    if let [candidate] = matches_id.as_slice() {
+        // Preserve the endpoint ID for the engine, but never let an opaque ID
+        // bypass the virtual-output check performed on the full device name.
+        return EffectiveOutputDevice {
+            device: Some(if is_safe_output_device_name(&candidate.name) {
+                desired.to_string()
+            } else {
+                candidate.name.clone()
+            }),
+            fallback: None,
+        };
+    }
+    if !matches_id.is_empty() {
+        // The engine also rejects ambiguous IDs; do not reinterpret them as names.
+        return EffectiveOutputDevice {
+            device: Some(desired.to_string()),
+            fallback: None,
+        };
+    }
     let names: Vec<&str> = candidates
         .iter()
         .map(|candidate| candidate.name.as_str())
@@ -855,6 +918,25 @@ fn resolve_effective_output_device_with_candidates(
             device: Some(desired.to_string()),
             fallback: None,
         };
+    }
+    #[cfg(any(target_os = "windows", test))]
+    if !sotf_audio::devices::is_asio_device(desired) {
+        let wasapi: Vec<_> = candidates
+            .iter()
+            .filter(|candidate| !sotf_audio::devices::is_asio_device(&candidate.name))
+            .collect();
+        let names: Vec<_> = wasapi
+            .iter()
+            .map(|candidate| candidate.name.as_str())
+            .collect();
+        if let Some(index) =
+            sotf_audio::devices::resolve_windows_legacy_device_name(&names, desired)
+        {
+            return EffectiveOutputDevice {
+                device: Some(wasapi[index].name.clone()),
+                fallback: None,
+            };
+        }
     }
     match select_fallback_output_device(candidates) {
         Some(applied) => EffectiveOutputDevice {
@@ -974,6 +1056,57 @@ mod tests {
         startup_error_is_device_availability, wait_for_output_device,
     };
     use sotf_audio::SinkType;
+
+    #[test]
+    fn windows_full_names_and_ids_resolve_without_virtual_output_fallback() {
+        let desired = "Speakers (3- High Definition Audio Device)";
+        let cable = "Speakers (VB-Audio Virtual Cable)";
+        let candidates = vec![
+            FallbackCandidate {
+                name: desired.to_string(),
+                id: Some("speaker-id".to_string()),
+                is_default: true,
+            },
+            FallbackCandidate {
+                name: cable.to_string(),
+                id: Some("cable-id".to_string()),
+                is_default: false,
+            },
+        ];
+        for identifier in [desired, "speaker-id"] {
+            let selected =
+                resolve_effective_output_device_with_candidates(Some(identifier), &candidates);
+            assert_eq!(selected.device.as_deref(), Some(identifier));
+            assert!(selected.fallback.is_none());
+        }
+        let migrated = resolve_effective_output_device_with_candidates(
+            Some("3- High Definition Audio Device"),
+            &candidates,
+        );
+        assert_eq!(migrated.device.as_deref(), Some(desired));
+        assert!(migrated.fallback.is_none());
+        assert_eq!(
+            select_fallback_output_device(&candidates).as_deref(),
+            Some(desired)
+        );
+        let blocked =
+            resolve_effective_output_device_with_candidates(Some("cable-id"), &candidates);
+        assert_eq!(blocked.device.as_deref(), Some(cable));
+        assert!(!super::is_safe_output_device_name(
+            blocked.device.as_deref().unwrap()
+        ));
+        let listed = vec![
+            serde_json::json!({"name": desired, "id": "speaker-id"}),
+            serde_json::json!({"name": cable, "id": "cable-id"}),
+        ];
+        for identifier in [desired, "speaker-id", "3- High Definition Audio Device"] {
+            assert!(super::output_identifier_is_enumerated(&listed, identifier));
+        }
+        assert!(!super::output_identifier_is_enumerated(
+            &listed,
+            "High Definition"
+        ));
+    }
 
     #[test]
     fn rate_change_scales_frames_to_keep_block_duration() {
@@ -1200,6 +1333,7 @@ mod tests {
     fn candidate(name: &str, is_default: bool) -> FallbackCandidate {
         FallbackCandidate {
             name: name.to_string(),
+            id: None,
             is_default,
         }
     }
@@ -1401,6 +1535,10 @@ mod tests {
                     .and_then(|name| name.as_str())
                     .map(|name| FallbackCandidate {
                         name: name.to_string(),
+                        id: device
+                            .get("id")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_owned),
                         is_default: device
                             .get("is_default")
                             .and_then(|value| value.as_bool())

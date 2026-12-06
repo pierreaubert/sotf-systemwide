@@ -49,7 +49,7 @@ LEGACY_SYSTEMWIDE_APP="/Applications/SotF Systemwide.app"
 LEGACY_TOOLBAR_APP="/Applications/SotF Toolbar.app"
 LEGACY_CONFIGBAR_APP="/Applications/SotF ConfigBar.app"
 DAEMON_BIN="/usr/local/bin/sotf-daemon"
-HAL_DRIVER="/Library/Audio/Plug-Ins/HAL/sotf.driver"
+HAL_UNINSTALLER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/uninstall-hal.sh"
 SOCKET_PATH="/tmp/autoeq_audio.sock"
 
 # Options
@@ -113,20 +113,7 @@ echo ""
 if $HAL_ONLY; then
     log_info "Removing HAL driver only..."
 
-    if [ -d "${HAL_DRIVER}" ]; then
-        sudo rm -rf "${HAL_DRIVER}"
-        log_success "HAL driver removed"
-
-        log_info "Restarting CoreAudio..."
-        sudo killall coreaudiod 2>/dev/null || true
-        log_success "CoreAudio restarted"
-    else
-        log_info "HAL driver not installed"
-    fi
-
-    echo ""
-    echo -e "${GREEN}HAL driver uninstallation complete!${NC}"
-    exit 0
+    exec /bin/bash "$HAL_UNINSTALLER"
 fi
 
 # Full uninstall
@@ -258,20 +245,7 @@ fi
 
 log_info "[5/6] Removing HAL driver..."
 
-if [ -d "${HAL_DRIVER}" ]; then
-    if sudo rm -rf "${HAL_DRIVER}" 2>/dev/null; then
-        log_success "HAL driver removed"
-
-        log_info "Restarting CoreAudio..."
-        sudo killall coreaudiod 2>/dev/null || true
-        log_success "CoreAudio restarted"
-    else
-        log_warning "HAL driver requires sudo to remove"
-        NEED_SUDO=true
-    fi
-else
-    log_info "HAL driver not installed"
-fi
+/bin/bash "$HAL_UNINSTALLER"
 
 log_info "[6/6] Cleaning up..."
 
@@ -317,8 +291,6 @@ if [ "$NEED_SUDO" = true ]; then
     echo "Run the following commands manually if needed:"
     echo ""
     [ -f "${DAEMON_BIN}" ] && echo "  sudo rm -f ${DAEMON_BIN}"
-    [ -d "${HAL_DRIVER}" ] && echo "  sudo rm -rf ${HAL_DRIVER}"
-    [ -d "${HAL_DRIVER}" ] && echo "  sudo killall coreaudiod"
     echo ""
 fi
 

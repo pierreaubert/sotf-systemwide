@@ -14,13 +14,14 @@
 //! of capturing a microphone by mistake; the cpal driver remains
 //! available via `SOTF_SYSTEMWIDE_DRIVER=cpal` for explicit setups.
 
-use crate::cpal_capture::{
-    CAPTURE_DEVICE_ENV, CaptureQueue, drain_frames, push_samples, validate_config,
-};
+mod pcm;
+
+use crate::cpal_capture::{CAPTURE_DEVICE_ENV, CaptureQueue, drain_frames, validate_config};
 use driver_common::{
     AudioDriver, CaptureInput, CaptureSource, ConfigResult, DriverConfig, DriverError, DriverStatus,
 };
 use parking_lot::Mutex;
+use pcm::StreamData;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -188,14 +189,6 @@ impl PipeWireCaptureDriver {
     }
 }
 
-struct StreamData {
-    queue: Arc<CaptureQueue>,
-    capacity: Arc<AtomicUsize>,
-    drops: Arc<AtomicU64>,
-    channels: usize,
-    process_calls: u64,
-}
-
 /// Resolve the capture sink: explicit `SOTF_CAPTURE_DEVICE` match by
 /// node.name/description first, then the SotF Virtual sink.
 fn resolve_sink_id(
@@ -284,6 +277,16 @@ fn run_capture_thread(
         }
     };
 
+    // Server death is reported on the core and need not produce a stream error.
+    let core_failed = Arc::clone(&failed);
+    let _core_listener = core
+        .add_listener_local()
+        .error(move |id, _, res, _| {
+            if id == pipewire::core::PW_ID_CORE && res == -libc::EPIPE {
+                core_failed.store(true, Ordering::Release);
+            }
+        })
+        .register();
     let Some(sink_id) = resolve_sink_id(&core, &mainloop, explicit_device.as_deref()) else {
         return fail(
             &ready,
@@ -314,13 +317,16 @@ fn run_capture_thread(
         capacity: Arc::clone(&capacity),
         drops: Arc::clone(&drops),
         channels: channels as usize,
-        process_calls: 0,
     };
     let failed_clone = Arc::clone(&failed);
     let listener = stream
         .add_local_listener_with_user_data(data)
         .state_changed(move |_, _, _old, new| {
-            if matches!(new, pipewire::stream::StreamState::Error(_)) {
+            if matches!(
+                new,
+                pipewire::stream::StreamState::Error(_)
+                    | pipewire::stream::StreamState::Unconnected
+            ) {
                 failed_clone.store(true, Ordering::Release);
             }
         })
@@ -328,38 +334,22 @@ fn run_capture_thread(
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
             };
-            let datas = buffer.datas_mut();
-            if datas.is_empty() {
-                return;
-            }
-            let chunk = datas[0].chunk();
-            let offset = chunk.offset() as usize;
-            let size = chunk.size() as usize;
-            data.process_calls += 1;
-            if data.process_calls <= 3 {
-                log::debug!(
-                    "[PipeWireCapture] process #{}: chunk offset={offset} size={size}",
-                    data.process_calls
-                );
-            }
-            let Some(slice) = datas[0].data() else {
+            let Some(plane) = buffer.datas_mut().first_mut() else {
                 return;
             };
-            let end = (offset + size).min(slice.len());
-            if offset >= end {
-                return;
+            let chunk = plane.chunk();
+            let offset = chunk.offset() as usize;
+            let size = chunk.size() as usize;
+            let stride = chunk.stride();
+            // libspa 0.8 only names CORRUPTED. SPA_CHUNK_FLAG_EMPTY (bit 1)
+            // also denotes a chunk whose audio payload should be silence.
+            const SPA_CHUNK_FLAG_EMPTY: i32 = 1 << 1;
+            let silent = chunk.flags().bits()
+                & (libspa::buffer::ChunkFlags::CORRUPTED.bits() | SPA_CHUNK_FLAG_EMPTY)
+                != 0;
+            if let Some(bytes) = plane.data() {
+                data.push_chunk(bytes, offset, size, stride, silent);
             }
-            let samples: Vec<f32> = slice[offset..end]
-                .chunks_exact(4)
-                .map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
-                .collect();
-            push_samples(
-                &data.queue,
-                &data.capacity,
-                &data.drops,
-                data.channels,
-                samples.into_iter(),
-            );
         })
         .register();
     let _listener = match listener {
@@ -634,43 +624,4 @@ impl Drop for PipeWireCaptureDriver {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use driver_common::AudioDriver;
-
-    /// Manual live test: requires the SotF Virtual sink to exist
-    /// (installer drop-in + PipeWire restart) and something playing
-    /// into it, e.g. `pw-play --target sotf-virtual tone.wav`.
-    /// Asserts monitor samples actually reach the capture queue.
-    #[test]
-    #[ignore = "manual: needs PipeWire session with the SotF Virtual sink"]
-    fn captures_sink_monitor_samples() {
-        let _ = env_logger::try_init();
-        let mut driver = PipeWireCaptureDriver::new();
-        driver.initialize().expect("initialize");
-        let status = driver.status();
-        assert!(status.driver_installed, "driver must find the virtual sink");
-        driver.set_engine_ready(true);
-
-        // Give the graph a moment, then require non-silent samples.
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut peak = 0.0_f32;
-        let mut buffer = vec![0.0_f32; 4096];
-        while Instant::now() < deadline {
-            let frames = driver.read_audio(&mut buffer);
-            if frames > 0 {
-                peak = peak.max(
-                    buffer[..frames * 2]
-                        .iter()
-                        .fold(0.0_f32, |acc, sample| acc.max(sample.abs())),
-                );
-                if peak > 0.05 {
-                    break;
-                }
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        driver.shutdown();
-        assert!(peak > 0.05, "no audible samples captured (peak {peak})");
-    }
-}
+mod tests;

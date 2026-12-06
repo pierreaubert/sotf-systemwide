@@ -990,7 +990,7 @@ final class HALDriverTests {
             held = false
             guard state.reconcileConsoleSession(), !oldLease.buffer.isConnected,
                   manager.getFingerprint() == nil else { return false }
-            state.attemptInitRetryIfNeeded()
+            state.maintainSharedAudioMapping()
             guard state.acquireSharedAudioForCallback().slot == UInt32.max else { return false }
             var output = [Float](repeating: -1, count: 128)
             let frames = output.withUnsafeMutableBufferPointer {
@@ -1001,7 +1001,7 @@ final class HALDriverTests {
             setenv("SOTF_HAL_SHARED_MEMORY_PATH", c.0, 1)
             setenv("SOTF_HAL_SESSION_KEY_PATH", c.1, 1)
             guard state.reconcileConsoleSession() else { return false }
-            state.attemptInitRetryIfNeeded()
+            state.maintainSharedAudioMapping()
             let newLease = state.acquireSharedAudioForCallback()
             defer { state.finishSharedAudioCallback(slot: newLease.slot) }
             return newLease.slot != UInt32.max && newLease.buffer.isConnected
@@ -1916,7 +1916,7 @@ final class HALDriverTests {
         }
         firstConnection.closeSharedMemory()
 
-        let state = DriverState.shared
+        let state = DriverState()
         state.sampleRate = Float64(sampleRate)
         state.bufferFrameSize = bufferFrames
         state.channelCount = activeChannels
@@ -1975,7 +1975,7 @@ final class HALDriverTests {
         _ = state.startIOClient(activeClientID)
         let pinnedGeneration = state.acquireSharedAudioForCallback()
         guard restoreBackingFile(),
-              state.handoffStaleSharedAudioMappingIfNeeded(),
+              state.maintainSharedAudioMapping(),
               state.ioClientCount == 1,
               state.sharedAudio !== pinnedGeneration.buffer,
               state.sharedAudio.backingFileIsCurrent(),
@@ -1995,13 +1995,40 @@ final class HALDriverTests {
         }
         let previousGeneration = state.sharedAudio
         guard restoreBackingFile(),
-              state.handoffStaleSharedAudioMappingIfNeeded(),
+              state.maintainSharedAudioMapping(),
               state.ioClientCount == 0,
               state.sharedAudio !== previousGeneration,
               state.sharedAudio.backingFileIsCurrent() else {
             halLog("    FAIL: idle-client mapping generation handoff failed")
             return false
         }
+
+        // Keep a real client and a callback lease alive during a daemon outage.
+        // Its next callback must reach the replacement file once the daemon returns.
+        _ = state.startIOClient(activeClientID)
+        defer { _ = state.stopIOClient(activeClientID) }
+        do { try fileManager.removeItem(atPath: shmPath) } catch { return false }
+        guard state.maintainSharedAudioMapping() else { return false }
+        let offline = state.acquireSharedAudioForCallback()
+        defer { state.finishSharedAudioCallback(slot: offline.slot) }
+        guard offline.slot != UInt32.max, !offline.buffer.isConnected,
+              restoreBackingFile() else { return false }
+        state.maintainSharedAudioMapping()
+        let online = state.acquireSharedAudioForCallback()
+        defer { state.finishSharedAudioCallback(slot: online.slot) }
+        guard online.slot != offline.slot, online.buffer.backingFileIsCurrent() else {
+            print("A callback on the offline mapping prevented reconnection")
+            return false
+        }
+        let stereo: [Float] = [0.25, -0.5, 0.75, -1]
+        let writtenFrames = stereo.withUnsafeBufferPointer {
+            online.buffer.writeAudio($0.baseAddress!, frameCount: 2, channelCount: 2)
+        }
+        let payload = try? Data(contentsOf: URL(fileURLWithPath: shmPath))
+        let samples = stereo.withUnsafeBytes { Data($0) }
+        guard writtenFrames == 2,
+              payload?.dropFirst(alignedHeaderSize).prefix(samples.count) == samples
+        else { return false }
 
         halLog("    PASS")
         return true

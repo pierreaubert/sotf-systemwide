@@ -320,9 +320,11 @@ cpal-backed `CpalCaptureDriver` is guarded: the driver manager
 resolves a monitor/virtual endpoint (or an explicitly opted-in
 microphone via `SOTF_ALLOW_MIC_CAPTURE=1`) and otherwise leaves
 capture inactive with a named log fault instead of feeding the room
-back into the speakers. On Windows the cpal path is unchanged
-(WASAPI capture or virtual-cable endpoint via
-`SOTF_CAPTURE_DEVICE`). `NullDriver` remains as the status-only
+back into the speakers. On Windows both the default driver and the explicit
+cpal driver require the recording endpoint named by `SOTF_CAPTURE_DEVICE`.
+A missing or ambiguous name leaves capture inactive. The daemon retries
+the named endpoint after removal. Routing the source apps through a virtual
+cable keeps processed output on a separate playback endpoint. `NullDriver` remains as the status-only
 fallback (`SOTF_SYSTEMWIDE_DRIVER=null`), and tests may select the
 deterministic lab driver.
 

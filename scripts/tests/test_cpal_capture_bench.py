@@ -21,7 +21,8 @@ def fixture():
     return {"cases": [dict(format=sample_format, channels=channels, frames=frames, mode=mode,
         calls=2000, allocations=0, deallocations=0, first_callback_allocations=0,
         first_callback_deallocations=0, observer_canary_allocations=1, observer_canary_deallocations=1,
-        p50_ns=10, p95_ns=20, p99_ns=30, max_ns=40)
+        p50_ns=10, p95_ns=20, p99_ns=30, max_ns=40,
+        thread_cpu_p50_ns=10, thread_cpu_p95_ns=20, thread_cpu_p99_ns=30, thread_cpu_max_ns=40)
         for sample_format in BENCH.FORMATS for channels in (2, 8, 32) for frames in (64, 512)
         for mode in ("drain", "overflow", "contended", "poisoned")]}
 
@@ -38,7 +39,8 @@ class CaptureVerifierTests(unittest.TestCase):
                 lambda rows: rows[0].__setitem__("allocations", False),
                 lambda rows: rows[0].__setitem__("p50_ns", False),
                 lambda rows: rows[0].__setitem__("calls", 1999),
-                lambda rows: rows[0].__setitem__("p99_ns", 50)):
+                lambda rows: rows[0].__setitem__("p99_ns", 50),
+                lambda rows: rows[0].__setitem__("thread_cpu_p95_ns", -1)):
             report = fixture()
             change(report["cases"])
             with self.subTest(case=report["cases"][0]), self.assertRaises(ValueError):
@@ -70,6 +72,7 @@ class CaptureVerifierTests(unittest.TestCase):
             executable = output / "mesuré 測定" / "callback.exe"
             executable.parent.mkdir()
             executable.write_bytes(b"unit-test executable")
+            raw = fixture()
 
             def run(command, **kwargs):
                 if command[0] == "cargo":
@@ -79,7 +82,7 @@ class CaptureVerifierTests(unittest.TestCase):
                         ensure_ascii=False) + "\n")
                 else:
                     self.assertEqual(command[0], str(executable))
-                    Path(command[1]).write_text(json.dumps(fixture()), encoding="utf-8")
+                    Path(command[1]).write_text(json.dumps(raw), encoding="utf-8")
 
             with patch.object(sys, "argv", ["bench", "--output-dir", directory]), \
                     patch.object(BENCH, "sources", return_value={"capture.rs": "stable"}), \
@@ -87,7 +90,18 @@ class CaptureVerifierTests(unittest.TestCase):
                     patch.object(BENCH.subprocess, "check_output", return_value="rustc unit-test"), \
                     patch.object(BENCH.subprocess, "run", side_effect=run), redirect_stdout(io.StringIO()):
                 BENCH.main()
+                sys.argv += ["--enforce-period", "--sample-rate", "96000"]
+                period_ns = 64 * 1_000_000_000 // 96000
+                raw["cases"][0]["max_ns"] = period_ns
+                BENCH.main()
+                raw["cases"][0]["max_ns"] += 1
+                with self.assertRaises(SystemExit) as failure:
+                    BENCH.main()
+                self.assertEqual(failure.exception.code, 1)
             report = json.loads((output / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["reference_sample_rate_hz"], 96000)
+            self.assertEqual(report["cases_exceeding_period"], 1)
+            self.assertTrue(report["cases"][0]["exceeded_period"])
             self.assertEqual(report["executable"], str(executable))
             self.assertEqual(report["source_snapshot_sha256"]["before"], report["source_snapshot_sha256"]["after"])
 

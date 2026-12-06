@@ -19,6 +19,12 @@ accepted. Wall and thread CPU intervals are recorded separately; CPU intervals
 include clock, timer and observer overhead. Source hashes, toolchain and active
 workspace lock features accompany the reports.
 
+Each case compares its slowest wall time with the period for its frame count at
+a reference rate of 48 kHz. To use a different rate and fail on an overrun, run
+`bash scripts/bench-cpal-capture.sh --sample-rate 96000 --enforce-period`.
+The report records the reference rate and every case that exceeded its period,
+including when the command fails the timing check.
+
 These are measurements of the daemon's closure, excluding the native CPAL
 backend/trampoline, foreign C allocator activity, DSP/output callbacks and
 physical audio latency. They do not certify hardware deadlines. Windows ARM64

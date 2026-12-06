@@ -286,16 +286,39 @@ mod tests {
         let PluginArtifactPlan::Graph { graph } = file_plan.plan else {
             panic!("RoomEQ v2.1 artifact did not produce a graph");
         };
-        assert_eq!(graph.nodes.len(), 5);
-        assert_eq!(graph.edges.len(), 4);
+        let delay = graph
+            .nodes
+            .iter()
+            .find(|node| node.plugin_type == "delay")
+            .unwrap();
+        assert_eq!(delay.parameters["delay_ms"], 0.19);
+        let predecessor = graph
+            .edges
+            .iter()
+            .find(|edge| edge.to_node == delay.id)
+            .unwrap();
+        let source = graph
+            .nodes
+            .iter()
+            .find(|node| node.id == predecessor.from_node)
+            .unwrap();
+        assert_eq!(source.plugin_type, "matrix");
         assert_eq!(
-            graph
-                .nodes
-                .iter()
-                .filter(|node| node.plugin_type == "delay")
-                .count(),
-            1
+            source.parameters["matrix"],
+            serde_json::json!([0.0, 0.0, 0.0, 1.0])
         );
+        let successor = graph
+            .edges
+            .iter()
+            .find(|edge| edge.from_node == delay.id)
+            .unwrap();
+        let right_eq = graph
+            .nodes
+            .iter()
+            .find(|node| node.id == successor.to_node)
+            .unwrap();
+        assert_eq!(right_eq.plugin_type, "eq");
+        assert_eq!(right_eq.parameters["filters"][0]["freq"], 86.8);
     }
 
     #[test]

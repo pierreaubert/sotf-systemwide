@@ -32,9 +32,9 @@ Your speakers / headphones / audio interface
 - On **Linux**, the daemon captures through the default input — typically a
   PipeWire/PulseAudio monitor source (`SOTF_CAPTURE_DEVICE` selects
   another endpoint) — and is managed as a systemd user service.
-- On **Windows**, the daemon captures a WASAPI endpoint. WASAPI render
-  loopback is not exposed, so system-audio capture needs a virtual-cable
-  device selected with `SOTF_CAPTURE_DEVICE`.
+- On **Windows**, route the source apps to a virtual cable. Set
+  `SOTF_CAPTURE_DEVICE` to its full recording endpoint name and select a
+  separate playback device. Without a unique configured input, capture stays idle.
 
 Highlights:
 

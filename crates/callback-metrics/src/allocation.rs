@@ -95,14 +95,14 @@ mod tests {
         // inspected; reallocation preserves alignment and ownership. A failed
         // realloc frees the original allocation before failing the test.
         unsafe {
-            let pointer = std::alloc::alloc_zeroed(layout);
+            let pointer = std::hint::black_box(std::alloc::alloc_zeroed(layout));
             assert!(!pointer.is_null());
             assert!(
                 std::slice::from_raw_parts(pointer, 64)
                     .iter()
                     .all(|byte| *byte == 0)
             );
-            let grown = std::alloc::realloc(pointer, layout, 128);
+            let grown = std::hint::black_box(std::alloc::realloc(pointer, layout, 128));
             if grown.is_null() {
                 std::alloc::dealloc(pointer, layout);
                 panic!("canary realloc failed");

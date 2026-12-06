@@ -75,9 +75,10 @@ Included
 Running
 -------
 Run sotf-daemon.exe from a terminal. It keeps running until Ctrl-C.
-System-audio capture needs a virtual-cable (loopback) device; select it
-with the SOTF_CAPTURE_DEVICE environment variable. Without one, the
-default input device is captured. Set SOTF_SYSTEMWIDE_DRIVER=null for the
+Route your source apps to a virtual cable and set SOTF_CAPTURE_DEVICE to
+the full name of its recording endpoint before starting the daemon. Send
+processed audio to a separate playback device. With no selected endpoint,
+capture stays inactive. Set SOTF_SYSTEMWIDE_DRIVER=null for the
 status-only fallback driver.
 
 Requirements

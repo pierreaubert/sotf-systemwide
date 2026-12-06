@@ -70,9 +70,11 @@ fails.
   ALSA-only setups with an explicit `SOTF_CAPTURE_DEVICE`. The daemon
   never captures the default microphone by mistake: with no monitor
   source available it stays inactive and says why in the log. `NullDriver` remains the status-only fallback.
-- **Windows**: Same cpal capture path (WASAPI capture endpoint). Render-
-  endpoint loopback is not exposed via cpal, so system-audio capture needs
-  a virtual-cable device selected with `SOTF_CAPTURE_DEVICE`.
+- **Windows**: Route the source apps to a virtual cable and set
+  `SOTF_CAPTURE_DEVICE` to the full name of its recording endpoint. Select
+  a separate playback device for processed audio. With no selection,
+  capture stays inactive. If the named endpoint disconnects, the daemon
+  waits for a unique match to return.
 - **Fallback**: `NullDriver` compiles everywhere, reports `platform_supported: false`
 
 ## Building
@@ -165,6 +167,8 @@ platforms and Wine before creating output or starting processes. Its success
 does not complete two-account ACL, physical capture/output, device-event or
 deadline acceptance; these remain explicit pending fields in the report.
 Native Windows execution of this new gate has not yet been performed.
+For the separate cable-to-output signal and recovery check, see
+[Windows capture qualification](docs/windows-capture-qualification.md).
 
 Neither gate installs the HAL bundle or changes the system output device. The
 ignored installed-HAL tests remain a manual macOS smoke layer. Run

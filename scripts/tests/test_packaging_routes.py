@@ -60,23 +60,10 @@ class PackagingRouteTests(unittest.TestCase):
                 self.assertIsNotNone(toolchain, "container must declare its toolchain")
                 version = toolchain.group(1)
                 if version == "stable":
-                    self.assertRegex(text, r"(?m)^FROM .*rust:(?:bookworm|stable)")
-                    arch = next(
-                        (
-                            candidate
-                            for candidate in ("aarch64", "x86_64")
-                            if candidate in dockerfile.name
-                        ),
-                        None,
-                    )
-                    if arch is not None:
-                        self.assertIn(
-                            f"stable-{arch}-unknown-linux-gnu/bin/rustc", text
-                        )
-                    else:
-                        self.assertRegex(
-                            text, r"stable-[\w-]+-unknown-linux-gnu/bin/rustc"
-                        )
+                    base = re.search(r"(?m)^FROM --platform=linux/(amd64|arm64) rust:(?:bookworm|stable)\b", text)
+                    self.assertIsNotNone(base, "stable toolchain stage needs an explicit Linux architecture")
+                    host = {"amd64": "x86_64", "arm64": "aarch64"}[base.group(1)]
+                    self.assertIn(f"stable-{host}-unknown-linux-gnu/bin/rustc", text)
                 else:
                     base = re.search(r"(?m)^FROM .*rust:([\d.]+)-", text)
                     if base:

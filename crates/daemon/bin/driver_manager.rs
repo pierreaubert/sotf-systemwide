@@ -5,7 +5,7 @@
 //! and Windows, uses the `cpal`-backed capture driver (PipeWire monitor /
 //! WASAPI capture). Falls back to NullDriver when no driver is available.
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 use crate::cpal_capture::CaptureSelection;
 use crate::cpal_capture::CpalCaptureDriver;
 use driver_common::{AudioDriver, ConfigResult, DriverConfig, DriverError, DriverStatus};
