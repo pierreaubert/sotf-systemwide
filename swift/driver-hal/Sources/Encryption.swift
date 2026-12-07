@@ -327,43 +327,91 @@ final class EncryptionKeyManager {
         return body(nil)
     }
 
-    /// Load the encryption key from file
+    /// Load the encryption key from file using O_NOFOLLOW + fstat validation
+    /// (no TOCTOU symlink or FIFO following, and verified console-user ownership).
     private func loadKey() {
-        guard FileManager.default.fileExists(atPath: keyPath) else {
-            halLog("Key file not found at \(keyPath)")
+        let fd = Darwin.open(keyPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            if errno != ENOENT {
+                halLog("Key file open failed at \(keyPath): errno=\(errno)")
+            } else {
+                halLog("Key file not found at \(keyPath)")
+            }
+            cipher = nil
+            return
+        }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            halLog("Key file fstat failed at \(keyPath): errno=\(errno)")
             cipher = nil
             return
         }
 
-        do {
-            // The daemon publishes the session key mode 0600. Refuse anything
-            // else — group-readable key files leak the audio session key, so
-            // warn-and-continue is the wrong direction here.
-            let attrs = try FileManager.default.attributesOfItem(atPath: keyPath)
-            if let permissions = attrs[.posixPermissions] as? Int {
-                let mode = permissions & 0o777
-                guard mode & 0o077 == 0, mode & 0o600 == 0o600 else {
-                    halLog("Key file has insecure permissions \(String(mode, radix: 8)) (expected 600); refusing to load")
-                    cipher = nil
-                    return
-                }
-            }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            halLog("Key file at \(keyPath) is not a regular file; refusing to load")
+            cipher = nil
+            return
+        }
 
-            let keyData = try Data(contentsOf: URL(fileURLWithPath: keyPath))
-            guard keyData.count == 32 else {
-                halLog("Invalid key file size: \(keyData.count) bytes (expected 32)")
+        let mode = Int(st.st_mode & 0o777)
+        guard mode & 0o077 == 0, mode & 0o600 == 0o600 else {
+            halLog("Key file has insecure permissions \(String(mode, radix: 8)) (expected 600); refusing to load")
+            cipher = nil
+            return
+        }
+
+        #if !SOTF_HAL_TESTING
+        var consoleUid: uid_t = 0
+        var consoleGid: gid_t = 0
+        if SCDynamicStoreCopyConsoleUser(nil, &consoleUid, &consoleGid) != nil {
+            guard st.st_uid == consoleUid else {
+                halLog("Key file owner uid=\(st.st_uid) does not match console user uid=\(consoleUid); refusing to load")
                 cipher = nil
                 return
             }
-
-            let keyBytes = [UInt8](keyData)
-            cipher = AudioCipher(keyBytes: keyBytes)
-            lastMtime = attrs[.modificationDate] as? Date
-            halLog("Loaded encryption key, fingerprint: \(cipher?.getFingerprintHex() ?? "nil")")
-        } catch {
-            halLog("Failed to load encryption key: \(error)")
-            cipher = nil
         }
+        #endif
+
+        guard st.st_size == 32 else {
+            halLog("Invalid key file size: \(st.st_size) bytes (expected 32)")
+            cipher = nil
+            return
+        }
+
+        var keyBytes = [UInt8](repeating: 0, count: 32)
+        defer {
+            keyBytes.withUnsafeMutableBytes { raw in
+                if let base = raw.baseAddress {
+                    _ = memset_s(base, raw.count, 0, raw.count)
+                }
+            }
+        }
+
+        var totalRead = 0
+        while totalRead < 32 {
+            let n = keyBytes.withUnsafeMutableBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return Darwin.read(fd, base.advanced(by: totalRead), 32 - totalRead)
+            }
+            if n < 0 {
+                if errno == EINTR { continue }
+                halLog("Key file read failed at \(keyPath): errno=\(errno)")
+                cipher = nil
+                return
+            }
+            if n == 0 {
+                halLog("Truncated key file at \(keyPath): read \(totalRead) bytes")
+                cipher = nil
+                return
+            }
+            totalRead += n
+        }
+
+        cipher = AudioCipher(keyBytes: keyBytes)
+        lastMtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000.0)
+        halLog("Loaded encryption key, fingerprint: \(cipher?.getFingerprintHex() ?? "nil")")
     }
 
     /// Check if the key file has changed and reload if necessary

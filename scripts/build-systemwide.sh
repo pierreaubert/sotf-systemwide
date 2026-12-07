@@ -849,14 +849,18 @@ cleanup_sotf_runtime_files() {
         runtime_dir="/tmp/sotf-${console_uid}"
 
         user_tmpdir="$(/usr/bin/sudo -u "$console_user" /usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
-        if [ -n "$user_tmpdir" ]; then
-            /bin/rm -f "${user_tmpdir%/}/sotf-daemon.sock"
+        if [ -n "$user_tmpdir" ] && [ ! -L "${user_tmpdir%/}" ] && [ -d "${user_tmpdir%/}" ]; then
+            /usr/bin/sudo -u "$console_user" /bin/rm -f "${user_tmpdir%/}/sotf-daemon.sock" 2>/dev/null || true
         fi
 
-        /bin/rm -f "${runtime_dir}/daemon.sock" "${runtime_dir}/audio.shm" "${runtime_dir}/session.key"
+        if [ ! -L "$runtime_dir" ] && [ -d "$runtime_dir" ]; then
+            /usr/bin/sudo -u "$console_user" /bin/rm -f "${runtime_dir}/daemon.sock" "${runtime_dir}/audio.shm" "${runtime_dir}/session.key" 2>/dev/null || true
+        fi
     fi
 
-    /bin/rm -f "/tmp/autoeq_audio.sock"
+    if [ ! -L "/tmp/autoeq_audio.sock" ] && [ -S "/tmp/autoeq_audio.sock" ]; then
+        /bin/rm -f "/tmp/autoeq_audio.sock"
+    fi
 }
 
 quiesce_sotf_daemon() {
@@ -1489,14 +1493,18 @@ cleanup_sotf_runtime_files() {
         runtime_dir="/tmp/sotf-${console_uid}"
 
         user_tmpdir="$(/usr/bin/sudo -u "$console_user" /usr/bin/getconf DARWIN_USER_TEMP_DIR 2>/dev/null || true)"
-        if [ -n "$user_tmpdir" ]; then
-            /bin/rm -f "${user_tmpdir%/}/sotf-daemon.sock"
+        if [ -n "$user_tmpdir" ] && [ ! -L "${user_tmpdir%/}" ] && [ -d "${user_tmpdir%/}" ]; then
+            /usr/bin/sudo -u "$console_user" /bin/rm -f "${user_tmpdir%/}/sotf-daemon.sock" 2>/dev/null || true
         fi
 
-        /bin/rm -f "${runtime_dir}/daemon.sock" "${runtime_dir}/audio.shm" "${runtime_dir}/session.key"
+        if [ ! -L "$runtime_dir" ] && [ -d "$runtime_dir" ]; then
+            /usr/bin/sudo -u "$console_user" /bin/rm -f "${runtime_dir}/daemon.sock" "${runtime_dir}/audio.shm" "${runtime_dir}/session.key" 2>/dev/null || true
+        fi
     fi
 
-    /bin/rm -f "/tmp/autoeq_audio.sock"
+    if [ ! -L "/tmp/autoeq_audio.sock" ] && [ -S "/tmp/autoeq_audio.sock" ]; then
+        /bin/rm -f "/tmp/autoeq_audio.sock"
+    fi
 }
 
 quiesce_sotf_daemon() {
