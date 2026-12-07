@@ -275,12 +275,14 @@ class AudioEngineClient {
             let flags = fcntl(socketFD, F_GETFL, 0)
             _ = fcntl(socketFD, F_SETFL, flags | O_NONBLOCK)
 
-            var totalWaitTime: useconds_t = 0
-            let pollInterval: useconds_t = 5000 // 5ms poll interval
-
+            let deadline = CFAbsoluteTimeGetCurrent() + Double(responseTimeoutMicros) / 1_000_000.0
             var lineFramer = ConfigBarLineFramer(maxLineBytes: maxResponseSize)
 
-            while totalWaitTime < responseTimeoutMicros {
+            while true {
+                let remainingSeconds = deadline - CFAbsoluteTimeGetCurrent()
+                if remainingSeconds <= 0 {
+                    break
+                }
                 let bytesRead = buffer.withUnsafeMutableBufferPointer { bufferPtr in
                     Darwin.recv(socketFD, bufferPtr.baseAddress, bufferCount, 0)
                 }
@@ -302,9 +304,18 @@ class AudioEngineClient {
                 } else {
                     let err = errno
                     if err == EAGAIN || err == EWOULDBLOCK {
-                        // No data available yet, wait a bit
-                        usleep(pollInterval)
-                        totalWaitTime += pollInterval
+                        // Block reactively with poll() instead of usleep busy-waiting.
+                        let timeoutMs = max(1, Int32(min(remainingSeconds * 1000.0, Double(Int32.max))))
+                        var pfd = pollfd(fd: socketFD, events: Int16(POLLIN), revents: 0)
+                        let ready = Darwin.poll(&pfd, 1, timeoutMs)
+                        if ready == 0 {
+                            break
+                        } else if ready < 0 && errno != EINTR {
+                            print("Failed to poll response: \(String(cString: strerror(errno)))")
+                            return nil
+                        }
+                    } else if err == EINTR {
+                        continue
                     } else {
                         // Real error
                         print("Failed to read response: \(String(cString: strerror(err)))")
@@ -1640,7 +1651,7 @@ public class StatusBarController: NSObject, ObservableObject {
     }
 
     func startMonitoring() {
-        monitorTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        monitorTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             self?.updateStatus()
         }
     }
@@ -2946,6 +2957,23 @@ struct ConfigurationView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .configBarAudioDevicesChanged)) { _ in
             scheduleHotplugRefresh()
+        }
+        // Window uses isReleasedWhenClosed = false, so hiding via close/Cmd+W
+        // does not trigger SwiftUI onDisappear. Stop/restart timers explicitly
+        // on window visibility changes to avoid leaking 10 Hz metering polls.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            stopDaemonStatusTimer()
+            stopMeteringTimer()
+            stopDeviceRecoveryPolling()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if daemonStatusTimer == nil {
+                updateDaemonStatus()
+                startDaemonStatusTimer()
+            }
+            if meteringTimer == nil {
+                startMeteringTimer()
+            }
         }
         .alert("Configuration Error", isPresented: $showingError) {
             Button("OK", role: .cancel) { }

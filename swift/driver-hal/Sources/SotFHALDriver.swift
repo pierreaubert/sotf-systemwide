@@ -412,6 +412,7 @@ final class DriverState {
     // after the daemon comes up. This cooldown lets us retry at most once
     // per second without doing filesystem/mmap work on the audio thread.
     private var _lastInitRetry: Double = 0  // monotonic seconds
+    private var maintenanceTickCount: UInt64 = 0
     private let maintenanceQueue = DispatchQueue(label: "org.spinorama.sotf-hal.maintenance")
     private var maintenanceTimer: DispatchSourceTimer?
     private let configurationLock = NSLock()
@@ -590,12 +591,20 @@ final class DriverState {
             return
         }
 
-        guard reconcileConsoleSession() else { return }
+        let tick = maintenanceTickCount
+        maintenanceTickCount &+= 1
+        // Throttle SCDynamicStoreCopyConsoleUser Mach IPC and key-file stat
+        // syscalls to 1 Hz in steady state (always run immediately on tick 0).
+        let shouldPollSlowResources = (tick % 10) == 0
 
-        // Key discovery and reload perform filesystem I/O and must stay off the
-        // CoreAudio callback. Cipher publication pins readers to immutable slots;
-        // replacement and final reclamation remain on this maintenance queue.
-        _ = EncryptionKeyManager.shared.checkAndReload()
+        if shouldPollSlowResources {
+            guard reconcileConsoleSession() else { return }
+
+            // Key discovery and reload perform filesystem I/O and must stay off the
+            // CoreAudio callback. Cipher publication pins readers to immutable slots;
+            // replacement and final reclamation remain on this maintenance queue.
+            _ = EncryptionKeyManager.shared.checkAndReload()
+        }
 
         if maintainSharedAudioMapping() {
             return
