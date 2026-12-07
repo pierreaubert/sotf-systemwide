@@ -982,6 +982,7 @@ pub(super) fn resolve_applied_output_device(
 /// engine's existing elevation helper, so no new platform `unsafe` is
 /// introduced here. Best effort: logs and continues at default priority when
 /// elevation is unavailable.
+#[allow(dead_code)]
 pub(super) fn elevate_daemon_thread_to_audio_work(context: &str) {
     match sotf_audio::engine::rt_priority::set_realtime_priority(
         sotf_audio::engine::rt_priority::RtPriority::Processing,

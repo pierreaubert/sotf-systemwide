@@ -12,7 +12,6 @@ use super::loudness::loudness_data_to_json;
 use super::loudness::loudness_info_to_json;
 #[cfg(unix)]
 use super::misc::bind_unix_socket;
-use super::misc::elevate_daemon_thread_to_audio_work;
 use super::misc::is_safe_output_device_name;
 use super::misc::push_metering_faults;
 #[cfg(unix)]
@@ -1199,7 +1198,6 @@ impl SystemwideController {
     ) -> std::thread::JoinHandle<()> {
         let daemon = self.clone();
         std::thread::spawn(move || {
-            elevate_daemon_thread_to_audio_work("startup driver playback");
             println!("Auto-starting driver playback...");
 
             let initial_mutation = daemon.pipeline_mutation.lock();
@@ -1420,7 +1418,6 @@ impl SystemwideController {
     fn spawn_driver_config_watcher(&self) -> std::thread::JoinHandle<()> {
         let daemon = self.clone();
         std::thread::spawn(move || {
-            elevate_daemon_thread_to_audio_work("driver config watcher");
             let poll_interval = Duration::from_millis(100);
             let initial_driver_status = daemon.driver_manager.lock().status();
             let initial_generation = daemon.system_state.lock().generation();
@@ -1600,8 +1597,11 @@ impl SystemwideController {
                     }
                 }
 
+                // Event-driven device listeners trigger immediate route reconciliation;
+                // use a 5 s periodic fallback instead of hammering uncached hardware
+                // enumeration every 1 s.
                 if (route_reconcile_pending
-                    || last_route_reconcile.elapsed() >= Duration::from_secs(1))
+                    || last_route_reconcile.elapsed() >= Duration::from_secs(5))
                     && let Some(_mutation) = daemon.pipeline_mutation.try_lock()
                 {
                     route_reconcile_pending = false;
@@ -5103,7 +5103,6 @@ impl SystemwideController {
                                 return;
                             }
                         }
-                        elevate_daemon_thread_to_audio_work("IPC client handler");
                         daemon.handle_client(stream, peer_class);
                     });
                     client_threads.push((thread, shutdown_stream));
