@@ -1504,6 +1504,12 @@ public class StatusBarController: NSObject, ObservableObject {
     // Daemon management
     private let daemonManager = DaemonManager()
     @Published var daemonRunning = false
+    private var latestCaptureActive: Bool = false
+    private var latestHalDriverReady: Bool? = nil
+    private var latestMuted: Bool = false
+    private var latestPipelineRecovery: String? = nil
+    private var systemOutputIsSotF: Bool = true
+    private var currentSystemOutputName: String = ""
 
     public override init() {
         super.init()
@@ -1523,6 +1529,16 @@ public class StatusBarController: NSObject, ObservableObject {
         let configItem = NSMenuItem(title: "Configure...", action: #selector(openConfiguration), keyEquivalent: ",")
         configItem.target = self
         menu.addItem(configItem)
+
+        let routeItem = NSMenuItem(
+            title: "⚠️ Route System Audio Through SotF",
+            action: #selector(routeSystemAudioToSotF),
+            keyEquivalent: ""
+        )
+        routeItem.tag = 103
+        routeItem.target = self
+        routeItem.isHidden = true
+        menu.addItem(routeItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -1581,6 +1597,105 @@ public class StatusBarController: NSObject, ObservableObject {
         showConfigWindow()
     }
 
+    @objc func routeSystemAudioToSotF() {
+        if Self.setSystemDefaultOutputToSotF() {
+            systemOutputIsSotF = true
+            updateRoutingMenuAndIcon()
+        }
+    }
+
+    static func querySystemDefaultOutput() -> (isSotF: Bool, name: String) {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject),
+            &addr, 0, nil, &size, &deviceID
+        ) == noErr, deviceID != 0 else {
+            return (true, "")
+        }
+
+        var uidUnmanaged: Unmanaged<CFString>?
+        var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var uidAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let uid: String
+        if AudioObjectGetPropertyData(deviceID, &uidAddr, 0, nil, &uidSize, &uidUnmanaged) == noErr,
+           let cfUid = uidUnmanaged?.takeRetainedValue() {
+            uid = cfUid as String
+        } else {
+            uid = ""
+        }
+
+        var nameUnmanaged: Unmanaged<CFString>?
+        var nameSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var nameAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceNameCFString,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let name: String
+        if AudioObjectGetPropertyData(deviceID, &nameAddr, 0, nil, &nameSize, &nameUnmanaged) == noErr,
+           let cfName = nameUnmanaged?.takeRetainedValue() {
+            name = cfName as String
+        } else {
+            name = ""
+        }
+
+        let isSotF = uid == "SotFVirtualAudioDevice_UID" || name.localizedCaseInsensitiveContains("SotF")
+        return (isSotF, name)
+    }
+
+    @discardableResult
+    static func setSystemDefaultOutputToSotF() -> Bool {
+        var propAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(
+            AudioObjectID(kAudioObjectSystemObject), &propAddr, 0, nil, &dataSize
+        ) == noErr, dataSize > 0 else { return false }
+
+        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        var deviceIDs = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &propAddr, 0, nil, &dataSize, &deviceIDs
+        ) == noErr else { return false }
+
+        var uidAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        for var devID in deviceIDs {
+            var uidUnmanaged: Unmanaged<CFString>?
+            var uidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            if AudioObjectGetPropertyData(devID, &uidAddr, 0, nil, &uidSize, &uidUnmanaged) == noErr,
+               let cfUid = uidUnmanaged?.takeRetainedValue(), (cfUid as String) == "SotFVirtualAudioDevice_UID" {
+                var defaultAddr = AudioObjectPropertyAddress(
+                    mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                    mScope: kAudioObjectPropertyScopeGlobal,
+                    mElement: kAudioObjectPropertyElementMain
+                )
+                let setSize = UInt32(MemoryLayout<AudioDeviceID>.size)
+                return AudioObjectSetPropertyData(
+                    AudioObjectID(kAudioObjectSystemObject),
+                    &defaultAddr, 0, nil, setSize, &devID
+                ) == noErr
+            }
+        }
+        return false
+    }
+
     @objc func quitApp() {
         NSApplication.shared.terminate(nil)
     }
@@ -1598,7 +1713,15 @@ public class StatusBarController: NSObject, ObservableObject {
     private func updateHALDriverStatus() {
         if let menu = statusItem.menu,
            let halStatusItem = menu.item(withTag: 101) {
-            halStatusItem.title = "HAL Driver: " + (isHALDriverInstalled() ? "✓ Installed" : "✗ Not Installed")
+            if !isHALDriverInstalled() {
+                halStatusItem.title = "HAL Driver: ✗ Not Installed"
+            } else if latestHalDriverReady == true {
+                halStatusItem.title = "HAL Driver: ✓ Active"
+            } else if daemonRunning && latestHalDriverReady == false {
+                halStatusItem.title = "HAL Driver: ⚠️ Installed (Not Ready)"
+            } else {
+                halStatusItem.title = "HAL Driver: ✓ Installed"
+            }
         }
     }
 
@@ -1672,59 +1795,110 @@ public class StatusBarController: NSObject, ObservableObject {
         // never refreshed (its updater had no call sites).
         updateHALDriverStatus()
 
+        let systemOut = Self.querySystemDefaultOutput()
+        self.systemOutputIsSotF = systemOut.isSotF
+        self.currentSystemOutputName = systemOut.name
+
         AudioEngineClient.pollStatus { [weak self] status, reachable in
             guard let self = self else { return }
             self.statusRequestInFlight = false
             let reachabilityChanged = self.daemonRunning != reachable
             self.daemonRunning = reachable
-            // Reachability is an independent part of the menu-bar state. A
-            // daemon can disappear while the last engine state remains
-            // Playing, so only refreshing when the enum changes leaves a
-            // stale green/"Running" presentation after an outage.
+            self.currentState = status.state
+            self.latestCaptureActive = status.captureActive ?? false
+            self.latestHalDriverReady = status.halDriverReady
+            self.latestMuted = status.muted
+            self.latestPipelineRecovery = status.pipelineRecovery
+
             if reachabilityChanged {
                 self.updateDaemonStatus()
             }
+            self.updateHALDriverStatus()
+            self.updateRoutingMenuAndIcon()
+        }
+    }
 
-            let state = status.state
-            if self.currentState != state {
-                self.currentState = state
-                self.updateIcon()
-
-                // Update menu item
-                if let menu = self.statusItem.menu, let statusItem = menu.item(withTag: 100) {
-                    statusItem.title = "Status: \(state.rawValue)"
+    private func updateRoutingMenuAndIcon() {
+        if let menu = self.statusItem.menu {
+            if let routeItem = menu.item(withTag: 103) {
+                routeItem.isHidden = !daemonRunning || systemOutputIsSotF
+                if !currentSystemOutputName.isEmpty {
+                    routeItem.title = "⚠️ Route System Audio Through SotF (currently: \(currentSystemOutputName))"
+                } else {
+                    routeItem.title = "⚠️ Route System Audio Through SotF"
+                }
+            }
+            if let statusMenuItem = menu.item(withTag: 100) {
+                if !daemonRunning {
+                    statusMenuItem.title = "Status: ✗ Offline"
+                } else if let recovery = latestPipelineRecovery {
+                    statusMenuItem.title = "Status: ⛔ Fault (\(recovery))"
+                } else if latestHalDriverReady == false {
+                    statusMenuItem.title = "Status: ⛔ HAL Driver Not Ready"
+                } else if !systemOutputIsSotF {
+                    statusMenuItem.title = "Status: ⚠️ Bypassed (macOS output ≠ SotF)"
+                } else if latestMuted {
+                    statusMenuItem.title = "Status: 🔇 Muted"
+                } else if currentState == .playing && latestCaptureActive {
+                    statusMenuItem.title = "Status: ● Processing System Audio"
+                } else if currentState == .playing {
+                    statusMenuItem.title = "Status: ◐ Ready (Standby)"
+                } else {
+                    statusMenuItem.title = "Status: \(currentState.rawValue)"
                 }
             }
         }
+        updateIcon()
     }
 
     private func updateIcon() {
         guard let button = statusItem.button else { return }
 
-        let issue = !daemonRunning || currentState == .error
+        let fault = !daemonRunning
+            || currentState == .error
+            || latestPipelineRecovery != nil
+            || latestHalDriverReady == false
+        let attention = !fault && (!systemOutputIsSotF || latestMuted)
         let pillAppearance = ConfigBarMenuBarPillAppearance.resolve(
             isPlaying: currentState == .playing,
             isRecording: currentState == .recording,
-            hasIssue: issue
+            hasIssue: fault || attention
         )
 
-        // Let AppKit apply the menu-bar appearance tint to the template image;
-        // forcing black made the error icon disappear in dark appearance.
         button.wantsLayer = true
         if let layer = button.layer {
             layer.cornerRadius = 5
             layer.masksToBounds = false
-            switch pillAppearance {
-            case .playing:
-                layer.backgroundColor = NSColor.systemGreen.cgColor
-            case .recording:
-                layer.backgroundColor = NSColor.systemOrange.cgColor
-            case .transparent:
-                layer.backgroundColor = NSColor.clear.cgColor
+            if fault {
+                layer.backgroundColor = NSColor.systemRed.withAlphaComponent(0.75).cgColor
+                button.toolTip = !daemonRunning
+                    ? "SotF Audio Engine: Offline"
+                    : "SotF Audio Engine: Fault — \(latestPipelineRecovery ?? "HAL driver not ready")"
+            } else if attention {
+                layer.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.65).cgColor
+                button.toolTip = !systemOutputIsSotF
+                    ? "SotF Audio Engine: Bypassed (macOS output is \(currentSystemOutputName))"
+                    : "SotF Audio Engine: Muted"
+            } else {
+                switch pillAppearance {
+                case .playing:
+                    layer.backgroundColor = latestCaptureActive
+                        ? NSColor.systemGreen.cgColor
+                        : NSColor.systemGreen.withAlphaComponent(0.45).cgColor
+                    button.toolTip = latestCaptureActive
+                        ? "SotF Audio Engine: Processing System Audio"
+                        : "SotF Audio Engine: Ready (Standby)"
+                case .recording:
+                    layer.backgroundColor = NSColor.systemOrange.cgColor
+                    button.toolTip = "SotF Audio Engine: Recording"
+                case .transparent:
+                    layer.backgroundColor = NSColor.clear.cgColor
+                    button.toolTip = "SotF Audio Engine: \(currentState.rawValue)"
+                }
             }
         }
 
-        setRecordingDotVisible(currentState == .recording && !issue, on: button)
+        setRecordingDotVisible(currentState == .recording && !fault && !attention, on: button)
     }
 
     private func setRecordingDotVisible(_ visible: Bool, on button: NSStatusBarButton) {
@@ -2253,6 +2427,10 @@ struct ConfigurationView: View {
     @State private var knownDeviceLabels: [String: String] = [:]
     @State private var encryptionToggleGuard = EncryptionToggleGuard()
     @State private var daemonReachable = false
+    @State private var systemOutputIsSotF = true
+    @State private var currentSystemOutputName = ""
+    @State private var daemonMuted = false
+    @State private var daemonPipelineRecovery: String? = nil
 
     // Encryption state
     @State private var encryptionEnabled: Bool = true
@@ -2362,6 +2540,60 @@ struct ConfigurationView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Color.orange.opacity(0.12))
+                } else if let recovery = daemonPipelineRecovery {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(.red)
+                        Text("Audio pipeline fault: \(recovery)")
+                            .font(.callout.weight(.medium))
+                            .lineLimit(2)
+                        Spacer()
+                        Button(restartActionTitle()) {
+                            onRestartDaemon()
+                            updateDaemonStatus()
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Daemon Log") {
+                            onViewDaemonLog()
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.red.opacity(0.14))
+                } else if !systemOutputIsSotF {
+                    HStack(spacing: 8) {
+                        Image(systemName: "speaker.wave.2.trianglebadge.exclamationmark")
+                            .foregroundColor(.orange)
+                        Text(
+                            currentSystemOutputName.isEmpty
+                                ? "System audio is bypassing SotF — macOS Sound Output is not set to SotF Virtual Audio"
+                                : "System audio is bypassing SotF — macOS Sound Output is \"\(currentSystemOutputName)\""
+                        )
+                        .font(.callout.weight(.medium))
+                        Spacer()
+                        Button("Route System Audio Through SotF") {
+                            if StatusBarController.setSystemDefaultOutputToSotF() {
+                                systemOutputIsSotF = true
+                                currentSystemOutputName = "SotF Virtual Audio"
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.16))
+                } else if daemonMuted {
+                    HStack(spacing: 8) {
+                        Image(systemName: "speaker.slash.fill")
+                            .foregroundColor(.orange)
+                        Text("Output is muted (macOS mute key is active on SotF Virtual Audio)")
+                            .font(.callout.weight(.medium))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.orange.opacity(0.14))
                 }
 
                 if let notice = transientNotice {
@@ -2902,11 +3134,31 @@ struct ConfigurationView: View {
                 // Status bar (fixed at bottom, not scrollable)
                 Divider()
                 HStack {
+                    let footerColor: Color = {
+                        if !daemonReachable { return .secondary }
+                        if daemonPipelineRecovery != nil { return .red }
+                        if !systemOutputIsSotF || daemonMuted { return .orange }
+                        return .green
+                    }()
+                    let footerText: String = {
+                        if !daemonReachable {
+                            return "Daemon not running — retrying…"
+                        }
+                        if daemonPipelineRecovery != nil {
+                            return "Pipeline fault — audio processing halted"
+                        }
+                        if !systemOutputIsSotF {
+                            return "Bypassed: macOS output is not SotF Virtual Audio"
+                        }
+                        if daemonMuted {
+                            return "Muted | \(halInputChannels)ch in → \(halOutputChannels)ch out"
+                        }
+                        let flowLabel = halConfig.active ? "Processing system audio" : "Ready (standby)"
+                        return "\(flowLabel) | \(halInputChannels)ch in → \(halOutputChannels)ch out"
+                    }()
                     Image(systemName: "circle.fill")
-                        .foregroundColor(daemonReachable ? .green : .secondary)
-                    Text(daemonReachable
-                        ? "Connected to audio engine | \(halInputChannels)ch in → \(halOutputChannels)ch out"
-                        : "Daemon not running — retrying…")
+                        .foregroundColor(footerColor)
+                    Text(footerText)
                         .foregroundColor(.secondary)
                 }
                 .padding()
@@ -3047,6 +3299,10 @@ struct ConfigurationView: View {
         daemonStatusRequestInFlight = true
         let statusGeneration = statusWatermark.generation
 
+        let systemOut = StatusBarController.querySystemDefaultOutput()
+        systemOutputIsSotF = systemOut.isSotF
+        currentSystemOutputName = systemOut.name
+
         AudioEngineClient.pollStatus { status, reachable in
             daemonStatusRequestInFlight = false
             daemonReachable = reachable
@@ -3069,6 +3325,8 @@ struct ConfigurationView: View {
     ) {
         guard acceptsStatusSnapshot(snapshotGeneration) else { return }
         daemonPipelineGeneration = status.generation
+        daemonMuted = status.muted
+        daemonPipelineRecovery = status.pipelineRecovery
         if !channelMutationInFlight {
             if let inputChannels = status.inputChannels, inputChannels > 0 {
                 let confirmed = min(max(inputChannels, 1), 32)
@@ -4106,12 +4364,18 @@ struct ConfigurationView: View {
                 daemonError: response?.error,
                 mayRetry: mayRetry
             ) {
-                AudioEngineClient.pollStatus { status, reachable in
+                let systemOut = StatusBarController.querySystemDefaultOutput()
+        systemOutputIsSotF = systemOut.isSotF
+        currentSystemOutputName = systemOut.name
+
+        AudioEngineClient.pollStatus { status, reachable in
                     guard reachable else {
                         completion(response)
                         return
                     }
                     daemonPipelineGeneration = status.generation
+        daemonMuted = status.muted
+        daemonPipelineRecovery = status.pipelineRecovery
                     sendApplyConfiguration(fields, mayRetry: false, completion: completion)
                 }
                 return
@@ -4210,7 +4474,11 @@ struct ConfigurationView: View {
             }
 
             if mayRetry, isConfigBarGenerationConflict(response?.error) {
-                AudioEngineClient.pollStatus { status, reachable in
+                let systemOut = StatusBarController.querySystemDefaultOutput()
+        systemOutputIsSotF = systemOut.isSotF
+        currentSystemOutputName = systemOut.name
+
+        AudioEngineClient.pollStatus { status, reachable in
                     guard reachable else {
                         loadingPluginConfiguration = false
                         errorMessage = "The pipeline changed and the daemon could not be refreshed. Reconnect and retry."
@@ -4218,6 +4486,8 @@ struct ConfigurationView: View {
                         return
                     }
                     daemonPipelineGeneration = status.generation
+        daemonMuted = status.muted
+        daemonPipelineRecovery = status.pipelineRecovery
                     pluginRackRefreshToken += 1
                     submitPluginConfig(
                         url: url,
