@@ -393,8 +393,13 @@ final class DriverState {
         }
     }
 
-    // Loopback mode (when Rust engine not connected)
+    // Loopback mode (disabled in production so 3rd-party apps cannot record
+    // system audio via CoreAudio ReadInput; enabled only in HAL unit tests).
+    #if SOTF_HAL_TESTING
     var loopbackEnabled: Bool = true
+    #else
+    var loopbackEnabled: Bool = false
+    #endif
 
     // Shared-memory/config maintenance. This runs on a private dispatch queue,
     // not from the CoreAudio IO callback.
@@ -1100,7 +1105,9 @@ private func scopeMatches(_ queryScope: UInt32, _ targetScope: UInt32) -> Bool {
 
 private func streamObjects(scope: UInt32) -> [AudioObjectID] {
     var streams: [AudioObjectID] = []
+    #if SOTF_HAL_TESTING
     if scopeMatches(scope, kScope_Input) { streams.append(kInputStreamObjectID) }
+    #endif
     if scopeMatches(scope, kScope_Output) { streams.append(kOutputStreamObjectID) }
     return streams
 }
@@ -1599,9 +1606,13 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         outDataSize.pointee = 4
 
     case kSelector_CanBeDefault, kSelector_CanBeSystemDefault:
-        // Recording clients may select this device as their default input.
-        // System sound effects remain an output-only role.
+        // In production, SotF Virtual Audio is output-only (capture flows
+        // exclusively through authenticated shared memory to sotf-daemon).
+        #if SOTF_HAL_TESTING
         let canBe: UInt32 = (sel == kSelector_CanBeSystemDefault && scope == kScope_Input) ? 0 : 1
+        #else
+        let canBe: UInt32 = (scope == kScope_Input) ? 0 : 1
+        #endif
         outData.storeBytes(of: canBe, as: UInt32.self)
         outDataSize.pointee = 4
 
@@ -1833,6 +1844,9 @@ private func driverSetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         }
 
     case kSelector_NominalSampleRate:
+        guard dataSize >= UInt32(MemoryLayout<Float64>.size) else {
+            return kAudioHardwareBadPropertySizeError
+        }
         let newRate = data.load(as: Float64.self)
         guard kSupportedSampleRates.contains(newRate) else {
             halLog("Rejected sample rate: \(newRate)")
@@ -1844,6 +1858,9 @@ private func driverSetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         halLog("Queued sample rate request: \(newRate)")
 
     case kSelector_BufferFrameSize:
+        guard dataSize >= UInt32(MemoryLayout<UInt32>.size) else {
+            return kAudioHardwareBadPropertySizeError
+        }
         let newSize = data.load(as: UInt32.self)
         guard newSize >= 64 && newSize <= 4096 else {
             halLog("Rejected buffer size: \(newSize)")
@@ -1862,6 +1879,9 @@ private func driverSetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         return kAudioHardwareIllegalOperationError
 
     case kSelector_VirtualFormat:
+        guard dataSize >= UInt32(MemoryLayout<AudioStreamBasicDescription>.size) else {
+            return kAudioHardwareBadPropertySizeError
+        }
         let asbd = data.load(as: AudioStreamBasicDescription.self)
         let active = state.activeConfiguration()
         let requestedRate: UInt32?
@@ -2065,9 +2085,14 @@ private func driverWillDoIOOperation(_ driver: AudioServerPlugInDriverRef, _ dev
     // - Cycle: IO timing notifications
     // - ReadInput: Provide audio to clients (recording/loopback from virtual device)
     // - WriteMix: Receive audio from playback clients
+    #if SOTF_HAL_TESTING
     let willDo = (operationID == kIOOperation_Cycle ||
                   operationID == kIOOperation_ReadInput ||
                   operationID == kIOOperation_WriteMix)
+    #else
+    let willDo = (operationID == kIOOperation_Cycle ||
+                  operationID == kIOOperation_WriteMix)
+    #endif
     outWillDo.pointee = DarwinBoolean(willDo)
     outWillDoInPlace.pointee = DarwinBoolean(true)
 
@@ -2139,15 +2164,16 @@ private func driverDoIOOperation(_ driver: AudioServerPlugInDriverRef, _ deviceO
         var secondaryPeakForSelection: Float? = nil
 
         if let secondaryBuffer = ioSecondaryBuffer {
-            let secondaryFloatBuffer = secondaryBuffer.assumingMemoryBound(to: Float.self)
             let mainPeak = peakMagnitude(floatBuffer, sampleCount: sampleCount)
-            let secondaryPeak = peakMagnitude(secondaryFloatBuffer, sampleCount: sampleCount)
             mainPeakForSelection = mainPeak
-            secondaryPeakForSelection = secondaryPeak
-
-            if mainPeak <= 0.000001 && secondaryPeak > mainPeak {
-                selectedFloatBuffer = secondaryFloatBuffer
-                selectedSecondaryBuffer = true
+            if mainPeak <= 0.000001 {
+                let secondaryFloatBuffer = secondaryBuffer.assumingMemoryBound(to: Float.self)
+                let secondaryPeak = peakMagnitude(secondaryFloatBuffer, sampleCount: sampleCount)
+                secondaryPeakForSelection = secondaryPeak
+                if secondaryPeak > mainPeak {
+                    selectedFloatBuffer = secondaryFloatBuffer
+                    selectedSecondaryBuffer = true
+                }
             }
         }
 
