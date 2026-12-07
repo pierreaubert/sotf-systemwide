@@ -39,8 +39,11 @@ class AudioEngineClient {
         }
 
         // On macOS, TMPDIR is per-user and already secured
-        if let tmpdir = environment["TMPDIR"] {
+        if let tmpdir = environment["TMPDIR"], !tmpdir.isEmpty {
             return (tmpdir as NSString).appendingPathComponent("sotf-daemon.sock")
+        }
+        if let xdgRuntimeDir = environment["XDG_RUNTIME_DIR"], !xdgRuntimeDir.isEmpty {
+            return (xdgRuntimeDir as NSString).appendingPathComponent("sotf-daemon.sock")
         }
         // Fallback to UID-based path
         return "/tmp/sotf-\(getuid())/daemon.sock"
@@ -1425,7 +1428,7 @@ class DaemonManager {
                             ) {
                                 print("DaemonManager: Watchdog detected latched pipeline recovery (\(recovery)), restarting daemon...")
                                 self.consecutiveLatchedRecoveryProbes = 0
-                                self.startDaemon()
+                                self.restartDaemon()
                             }
                         } else {
                             self.consecutiveLatchedRecoveryProbes = 0
