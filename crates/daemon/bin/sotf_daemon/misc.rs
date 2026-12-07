@@ -589,6 +589,8 @@ pub(super) fn startup_error_is_device_availability(error: Option<&str>) -> bool 
         "device id changed",
         "did not reach a hardware callback",
         "timed out waiting for hal to apply config request",
+        "driver readiness publication failed",
+        "configuration acknowledgement is pending",
     ]
     .iter()
     .any(|marker| folded.contains(marker))

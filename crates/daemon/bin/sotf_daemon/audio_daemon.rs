@@ -783,6 +783,10 @@ impl ConfigChangeDebouncer {
         self.superseded.take()
     }
 
+    pub(super) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     #[cfg(test)]
     pub(super) fn observe(
         &mut self,
@@ -1171,7 +1175,12 @@ impl SystemwideController {
             return false;
         }
         drop(state);
-        let driver = self.driver_manager.lock().status();
+        let driver_guard = self.driver_manager.lock();
+        if driver_guard.has_pending_config_request() {
+            return false;
+        }
+        let driver = driver_guard.status();
+        drop(driver_guard);
         driver.platform_supported
             && driver.driver_installed
             && driver.driver_ready
@@ -1446,6 +1455,7 @@ impl SystemwideController {
                     let _ = worker.join();
                 }
                 if startup_retry.is_none()
+                    && !config_debouncer.has_pending()
                     && last_startup_retry.elapsed() >= Duration::from_secs(2)
                     && daemon.should_retry_startup()
                 {
@@ -3165,13 +3175,25 @@ impl SystemwideController {
                 self.system_state.lock().playback_wanted = true;
                 log::info!("Driver plugin chain loaded successfully");
 
-                if !self.driver_manager.lock().set_engine_ready(true) {
-                    return Response::err("Engine started but driver readiness publication failed");
-                }
-                log::info!("Set engine_ready=true via driver");
+                // Sync encryption metadata to shared memory before publishing
+                // engine_ready=true so the HAL never observes a ready window
+                // with stale encryption state.
                 if let Err(e) = self.sync_encryption_to_shared_memory(false) {
                     log::warn!("{}", e);
                 }
+
+                if !self.driver_manager.lock().set_engine_ready(true) {
+                    // Never leave the audio engine running in Playing while
+                    // engine_ready=false (which shows green in UI with zero audio).
+                    if let Err(stop_err) = self.manager.lock().stop() {
+                        log::warn!(
+                            "Failed to stop engine after readiness publication failure: {}",
+                            stop_err
+                        );
+                    }
+                    return Response::err("Engine started but driver readiness publication failed");
+                }
+                log::info!("Set engine_ready=true via driver");
 
                 Response::ok_empty()
             }

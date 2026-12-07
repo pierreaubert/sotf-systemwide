@@ -153,6 +153,12 @@ impl DriverManager {
         self.driver.config_request_is_current(request_id)
     }
 
+    /// Whether a driver-initiated configuration request is currently pending
+    /// acknowledgement without consuming it.
+    pub fn has_pending_config_request(&self) -> bool {
+        self.driver.has_pending_config_request()
+    }
+
     /// Publish the result only if it still belongs to the current request.
     pub fn acknowledge_config_request(
         &mut self,
