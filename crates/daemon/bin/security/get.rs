@@ -252,7 +252,8 @@ pub(super) mod encryption_impl {
             } else {
                 Self::create_new_key(&key_path)?
             };
-            grant_coreaudiod_key_access(&key_path)?;
+            // Only the HAL-readable copy gets the _coreaudiod ACL; keep the
+            // daemon-private ~/.config/sotf/session.key owner-only.
             Self::publish_hal_key_copy(&key)?;
 
             let fingerprint = compute_fingerprint(&key);
@@ -262,24 +263,29 @@ pub(super) mod encryption_impl {
                 key,
                 fingerprint,
                 cipher,
-                // Encryption starts disabled; the user opts in via
-                // set_encryption once the HAL transport is up.
-                enabled: false,
+                // Enable AEAD transport encryption by default on macOS HAL builds.
+                enabled: true,
             })
         }
 
         fn load_key_from_file(path: &std::path::Path) -> io::Result<[u8; 32]> {
-            let metadata = fs::symlink_metadata(path)?;
-            if metadata.file_type().is_symlink() || metadata.uid() != get_current_uid() {
+            let mut file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(path)?;
+            let metadata = file.metadata()?;
+            if !metadata.file_type().is_file()
+                || metadata.uid() != get_current_uid()
+                || metadata.permissions().mode() & 0o077 != 0
+            {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!(
-                        "encryption key {} is not owned by this user",
+                        "encryption key {} must be an owner-only regular file",
                         path.display()
                     ),
                 ));
             }
-            let mut file = File::open(path)?;
             let mut key = [0u8; 32];
             file.read_exact(&mut key)?;
             log::debug!("Loaded existing daemon encryption key");
@@ -356,11 +362,15 @@ pub(super) mod encryption_impl {
             log::info!("Force rotating encryption key...");
 
             let key = Self::create_new_key(&key_path)?;
-            grant_coreaudiod_key_access(&key_path)?;
             Self::publish_hal_key_copy(&key)?;
 
             let fingerprint = compute_fingerprint(&key);
             let cipher = AudioCipher::new(&key);
+            // Scrub previous session key before overwriting.
+            for byte in &mut self.key {
+                // SAFETY: `byte` is a valid, aligned mutable reference to owned memory.
+                unsafe { std::ptr::write_volatile(byte, 0) };
+            }
             self.key = key;
             self.fingerprint = fingerprint;
             self.cipher = Some(cipher);

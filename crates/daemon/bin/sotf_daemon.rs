@@ -102,7 +102,10 @@ fn provision_virtual_sink_dropin() {
     let user_path = config_home.join("pipewire/pipewire.conf.d").join(FILE_NAME);
     let system_path = std::path::Path::new("/usr/share/pipewire/pipewire.conf.d").join(FILE_NAME);
     let etc_path = std::path::Path::new("/etc/pipewire/pipewire.conf.d").join(FILE_NAME);
-    if user_path.exists() || system_path.exists() || etc_path.exists() {
+    if user_path.symlink_metadata().is_ok()
+        || system_path.exists()
+        || etc_path.exists()
+    {
         return;
     }
     let Some(parent) = user_path.parent() else {
@@ -112,7 +115,25 @@ fn provision_virtual_sink_dropin() {
         log::warn!("[Daemon] Cannot create {}: {error}", parent.display());
         return;
     }
-    match std::fs::write(&user_path, CONTENTS) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let temp_path = parent.join(format!(".{FILE_NAME}.tmp.{}", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&temp_path)?;
+        file.write_all(CONTENTS.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temp_path, &user_path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    match write_result {
         Ok(()) => log::info!(
             "[Daemon] Installed SotF Virtual sink config at {}; run \
              `systemctl --user restart pipewire.service` (or log in again) \

@@ -201,7 +201,7 @@ fn parse_plugin_entry(item: Value) -> Result<Option<PluginConfig>, String> {
 fn is_system_plugin_type(plugin_type: &str) -> bool {
     matches!(
         plugin_type,
-        "hal_input" | "hal_output" | "loudness_monitor" | "spectrum_analyzer"
+        "hal_input" | "hal_output" | "loudness_monitor" | "spectrum_analyzer" | "resampler"
     )
 }
 

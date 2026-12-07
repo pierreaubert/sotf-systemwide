@@ -416,7 +416,7 @@ pub(super) fn build_driver_plugin_graph(
     if let Some(node) = graph.nodes.iter().find(|node| {
         matches!(
             node.plugin_type.as_str(),
-            "hal_input" | "hal_output" | "loudness_monitor" | "spectrum_analyzer"
+            "hal_input" | "hal_output" | "loudness_monitor" | "spectrum_analyzer" | "resampler"
         )
     }) {
         return Err(format!(
