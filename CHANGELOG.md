@@ -12,7 +12,17 @@ release is recorded here.
   capture can no longer silently fall back to the microphone or to a
   null/discarder output while reporting Playing. Linux release
   binaries are built for x86-64-v2 (Apollo Lake and later) on Ubuntu
-  24.04, fixing SIGILL crashes on Intel CPUs.
+  24.04, fixing SIGILL crashes on Intel CPUs. The `.deb` systemd unit
+  now points `ExecStart` at `/usr/bin/sotf-daemon`.
+- Hardened virtual-interface security and macOS initialization/UX:
+  disabled the public `"SotF Input"` CoreAudio loopback recording stream
+  in production HAL builds, enabled ChaCha20-Poly1305 shared-memory
+  encryption by default, hardened installer `/tmp` cleanup and Swift key
+  loading, fixed cold-start HAL config/readiness races and ConfigBar
+  watchdog recovery, cut idle CPU overhead across daemon/HAL/ConfigBar,
+  added periodic OS recovery self-testing, and replaced the false-green
+  menu-bar indicator with honest Fault/Bypassed/Muted/Standby/Processing
+  states plus one-click "Route System Audio Through SotF".
 
 ## 0.7.19 (daemon 0.1.39)
 

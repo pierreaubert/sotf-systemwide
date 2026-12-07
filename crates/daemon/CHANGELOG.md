@@ -1,3 +1,34 @@
+# 0.1.40
+
+## Native Linux PipeWire capture & cross-platform initialization fixes
+
+- Add native PipeWire system-audio capture (`PipeWireCaptureDriver`) targeting the
+  installer-provisioned `sotf-virtual` sink (`10-sotf-virtual-sink.conf`) and guard
+  ALSA/cpal fallback against silently capturing microphones or null outputs.
+- Make `PipeWireCaptureDriver::request_config` reconnect synchronously before
+  returning `Accepted` so channel-count changes update `actual_channels` before
+  `start_pipeline_plan` validates geometry.
+- Fix macOS cold-start HAL configuration race: gate startup retry while a HAL
+  config request or debounce is pending, sync encryption to shared memory before
+  publishing `engine_ready=true`, stop the engine if readiness publication fails,
+  and classify readiness publication failures as transient.
+- Fix Windows state/profile persistence (`systemwide_state_path` now uses
+  `LOCALAPPDATA`/`APPDATA`/`USERPROFILE` instead of `HOME`) and remove the
+  world-writable `C:\ProgramData` IPC fallback.
+
+## Security, performance & resilience hardening
+
+- Enable ChaCha20-Poly1305 shared-memory encryption by default on macOS HAL builds,
+  keep `~/.config/sotf/session.key` owner-only (no `_coreaudiod` ACL), harden key
+  and PipeWire drop-in I/O with `O_NOFOLLOW`, scrub old keys on rotation, and filter
+  `"resampler"` from user plugin graphs.
+- Remove global `parking_lot/deadlock_detection`, delete redundant recursive JSON
+  key sorting in `Response::ok`, demote IPC/control threads from realtime audio
+  priority, and reduce fallback route reconciliation polling to 5 s.
+- Add periodic OS self-test in the watcher loop to un-tombstone latched
+  `pipeline_recovery` with capped exponential backoff (reset on hot-plug), refresh
+  CoreAudio `AudioObjectID`s every 5 s, and detect dropped sample-rate notifications.
+
 # 0.1.39
 
 ## Encrypted realtime transport can be enabled
