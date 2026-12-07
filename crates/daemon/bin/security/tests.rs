@@ -466,12 +466,8 @@ fn test_socket_path_respects_override_or_user_runtime() {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
             assert_eq!(path, PathBuf::from(local).join("sotf").join("daemon.sock"));
         } else {
-            assert_eq!(
-                path,
-                PathBuf::from("C:\\ProgramData")
-                    .join("sotf")
-                    .join("daemon.sock")
-            );
+            assert!(!path.starts_with(Path::new("C:\\ProgramData")));
+            assert!(path.ends_with(PathBuf::from("sotf").join("daemon.sock")));
         }
         return;
     }

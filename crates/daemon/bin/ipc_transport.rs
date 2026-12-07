@@ -166,8 +166,13 @@ pub fn windows_socket_path_from_env(
     if let Some(path) = non_empty_path(runtime_dir) {
         return path.join("daemon.sock");
     }
-    non_empty_path(local_app_data)
-        .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"))
+    let user_base = non_empty_path(local_app_data).or_else(|| {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(|profile| PathBuf::from(profile).join("AppData").join("Local"))
+    });
+    user_base
+        .unwrap_or_else(std::env::temp_dir)
         .join("sotf")
         .join("daemon.sock")
 }
@@ -934,11 +939,8 @@ mod tests {
             Some(OsString::from("")),
             Some(OsString::from("")),
         );
-        assert_eq!(
-            path,
-            PathBuf::from("C:\\ProgramData")
-                .join("sotf")
-                .join("daemon.sock")
-        );
+        // Must never fall back to world-writable C:\ProgramData.
+        assert!(!path.starts_with(Path::new("C:\\ProgramData")));
+        assert!(path.ends_with(PathBuf::from("sotf").join("daemon.sock")));
     }
 }
