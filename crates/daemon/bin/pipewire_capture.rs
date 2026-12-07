@@ -576,8 +576,30 @@ impl AudioDriver for PipeWireCaptureDriver {
             changed
         };
         if changed && self.running.is_some() {
-            // Force the poll-driven reconnect to apply the new format.
-            self.stream_failed.store(true, Ordering::Release);
+            // Reconnect synchronously so actual_channels/actual_rate reflect
+            // the new geometry before AudioDaemon::start_pipeline_plan checks
+            // CaptureSource::configuration().
+            self.stop_thread();
+            {
+                let mut state = self.state.lock();
+                state.initialized = false;
+                state.installed = false;
+            }
+            if let Err(error) = self.initialize() {
+                self.state.lock().initialized = true;
+                self.stream_failed.store(true, Ordering::Release);
+                return ConfigResult::Error(error);
+            }
+            let state = self.state.lock();
+            if state.actual_rate != config.sample_rate_or(state.actual_rate)
+                || state.actual_channels != config.channel_count_or(state.actual_channels)
+            {
+                return ConfigResult::negotiated(
+                    state.actual_rate,
+                    state.actual_frames,
+                    state.actual_channels,
+                );
+            }
         }
         ConfigResult::Accepted
     }

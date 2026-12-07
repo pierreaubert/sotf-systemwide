@@ -586,12 +586,13 @@ create_deb() {
     cp "$BUILD_DIR/$BINARY_NAME" "$deb_dir/usr/bin/sotf-daemon"
     chmod 755 "$deb_dir/usr/bin/sotf-daemon"
 
-    # systemd user unit
+    # systemd user unit (.deb installs sotf-daemon to /usr/bin, not ~/.local/bin)
     if [ ! -f "$ASSETS_DIR/$SERVICE_NAME" ]; then
         log_error "Service file not found: $ASSETS_DIR/$SERVICE_NAME"
         exit 1
     fi
-    cp "$ASSETS_DIR/$SERVICE_NAME" "$deb_dir/usr/lib/systemd/user/$SERVICE_NAME"
+    sed 's|^ExecStart=.*|ExecStart=/usr/bin/sotf-daemon|' \
+        "$ASSETS_DIR/$SERVICE_NAME" > "$deb_dir/usr/lib/systemd/user/$SERVICE_NAME"
     chmod 644 "$deb_dir/usr/lib/systemd/user/$SERVICE_NAME"
 
     # PipeWire virtual sink (system drop-in; appears after a PipeWire
