@@ -1434,6 +1434,9 @@ impl SystemwideController {
             let mut previous_playback_progress = None;
             let mut startup_retry: Option<std::thread::JoinHandle<()>> = None;
             let mut last_startup_retry = Instant::now() - Duration::from_secs(2);
+            let mut last_recovery_retry = Instant::now();
+            let mut recovery_backoff = Duration::from_secs(2);
+            let mut last_os_audit = Instant::now();
             let mut route_reconcile_pending = false;
             let mut last_route_reconcile = Instant::now();
             // A nominal-rate change lands while the device resets its IO
@@ -1457,7 +1460,51 @@ impl SystemwideController {
                     && daemon.should_retry_startup()
                 {
                     last_startup_retry = Instant::now();
+                    recovery_backoff = Duration::from_secs(2);
                     startup_retry = Some(daemon.spawn_initial_driver_playback());
+                } else if startup_retry.is_none()
+                    && !config_debouncer.has_pending()
+                    && last_recovery_retry.elapsed() >= recovery_backoff
+                {
+                    // Periodic un-tombstoning of latched pipeline_recovery so
+                    // returning USB/HDMI/Bluetooth hardware heals automatically
+                    // without requiring a manual daemon restart.
+                    let recovery_eligible = {
+                        let state = daemon.system_state.lock();
+                        state.playback_wanted && state.pipeline_recovery().is_some()
+                    };
+                    if recovery_eligible {
+                        let driver_ready = {
+                            let driver = daemon.driver_manager.lock();
+                            let status = driver.status();
+                            status.platform_supported
+                                && status.driver_installed
+                                && status.driver_ready
+                                && !driver.has_pending_config_request()
+                        };
+                        if driver_ready && *daemon.running.lock() {
+                            if let Some(_mutation) = daemon.pipeline_mutation.try_lock() {
+                                let still_latched = {
+                                    let state = daemon.system_state.lock();
+                                    state.playback_wanted && state.pipeline_recovery().is_some()
+                                };
+                                if still_latched {
+                                    log::info!(
+                                        "Periodic OS audit: retrying latched pipeline recovery (backoff={:?})",
+                                        recovery_backoff
+                                    );
+                                    daemon.system_state.lock().clear_pipeline_recovery();
+                                    last_recovery_retry = Instant::now();
+                                    recovery_backoff =
+                                        (recovery_backoff * 2).min(Duration::from_secs(15));
+                                    drop(_mutation);
+                                    startup_retry = Some(daemon.spawn_initial_driver_playback());
+                                }
+                            }
+                        }
+                    } else {
+                        recovery_backoff = Duration::from_secs(2);
+                    }
                 }
                 let polled_intent = daemon.pipeline_intent_epoch.load(Ordering::Acquire);
                 let polled = daemon.driver_manager.lock().poll_config_request();
@@ -1566,6 +1613,31 @@ impl SystemwideController {
                             daemon.device_registry.lock().invalidate();
                             device_listener.invalidate_watch();
                             route_reconcile_pending = true;
+                            // Hardware topology changed: allow immediate recovery retry.
+                            recovery_backoff = Duration::from_secs(2);
+                            last_recovery_retry = Instant::now() - recovery_backoff;
+                        }
+                    }
+                }
+
+                // Periodic OS self-test (every 5 s): refresh watched CoreAudio
+                // AudioObjectID (healing coreaudiod restarts) and probe for
+                // silent sample-rate drift when OS notifications are dropped.
+                if last_os_audit.elapsed() >= Duration::from_secs(5) {
+                    last_os_audit = Instant::now();
+                    device_listener.invalidate_watch();
+                    device_listener.watch_output_device(applied_device.as_deref());
+                    if external_rate_pending_since.is_none()
+                        && let Some(name) = applied_device.as_deref()
+                    {
+                        let driver_status = daemon.driver_manager.lock().status();
+                        if super::device_listener::external_rate_request(
+                            &driver_status,
+                            device_listener.nominal_sample_rate(name),
+                        )
+                        .is_some()
+                        {
+                            external_rate_pending_since = Some(Instant::now());
                         }
                     }
                 }
