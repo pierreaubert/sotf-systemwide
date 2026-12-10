@@ -4,6 +4,17 @@ Workspace (pkg) versions and the daemon crate version are independent: the
 installer is `0.7.x` while `sotf-daemon` is `0.1.x`. The mapping for each
 release is recorded here.
 
+## [Unreleased]
+
+- The daemon now surfaces the `NullDriver` fallback as a
+  capture-unavailable warning instead of letting it look like working
+  capture, and the real per-platform driver support is documented.
+- The capture queue is now an `rtrb` SPSC ring with bulk transfer and a
+  drop-block overflow policy.
+- A zero encryption key is rejected (fail closed) instead of silently
+  falling back to plaintext.
+- The workspace declares `rust-version = "1.99.0"`.
+
 ## 0.7.20 (daemon 0.1.40)
 
 - Linux systemwide is now usable out of the box: the installer adds a
