@@ -252,6 +252,19 @@ pub(super) mod encryption_impl {
             } else {
                 Self::create_new_key(&key_path)?
             };
+            // An all-zero key is the missing-key sentinel, never a usable
+            // session key. Reject it here so both the loaded-file and
+            // generated-key paths fail closed instead of encrypting (or
+            // publishing a fingerprint) for a known key.
+            if key.iter().all(|byte| *byte == 0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "encryption session key at {} is all zeros; refusing to use it",
+                        key_path.display()
+                    ),
+                ));
+            }
             // Only the HAL-readable copy gets the _coreaudiod ACL; keep the
             // daemon-private ~/.config/sotf/session.key owner-only.
             Self::publish_hal_key_copy(&key)?;
@@ -417,15 +430,18 @@ pub(super) mod encryption_impl {
 
     impl Default for KeyManager {
         fn default() -> Self {
-            Self::new().unwrap_or_else(|e| {
-                log::error!("Failed to create KeyManager: {}", e);
-                Self {
-                    key: [0u8; 32],
-                    fingerprint: [0u8; 8],
-                    cipher: None,
-                    enabled: false,
-                }
-            })
+            // Fail closed. `Default` cannot return an error, and falling
+            // back to a zero key with encryption disabled would silently
+            // downgrade the shared ring to plaintext. Plaintext transport
+            // remains available only as an explicit choice: a caller
+            // holding a valid cipher may disable encryption via
+            // `set_enabled(false)`. Callers that need graceful startup
+            // failure should use `KeyManager::new()` and propagate its
+            // error instead of this constructor.
+            Self::new().expect(
+                "failed to initialize the encryption KeyManager; \
+                 refusing to fall back to a zero key and plaintext transport",
+            )
         }
     }
 }

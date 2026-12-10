@@ -194,7 +194,13 @@ fn atomic_key_publication_replaces_existing_key_without_partial_state() {
 #[test]
 #[serial]
 fn test_key_manager_creation() {
-    let manager = KeyManager::default();
+    let manager = match KeyManager::new() {
+        Ok(manager) => manager,
+        Err(error) => {
+            eprintln!("skipping test_key_manager_creation: KeyManager::new() failed: {error}");
+            return;
+        }
+    };
     #[cfg(all(target_os = "macos", feature = "hal"))]
     if !manager.is_enabled() {
         eprintln!("skipping enabled assertion: KeyManager::default() returned disabled fallback");
@@ -209,7 +215,13 @@ fn test_key_manager_creation() {
 #[test]
 #[serial]
 fn test_encryption_status() {
-    let manager = KeyManager::default();
+    let manager = match KeyManager::new() {
+        Ok(manager) => manager,
+        Err(error) => {
+            eprintln!("skipping test_encryption_status: KeyManager::new() failed: {error}");
+            return;
+        }
+    };
     let status = manager.status();
     #[cfg(all(target_os = "macos", feature = "hal"))]
     if !status.enabled {
@@ -240,7 +252,15 @@ fn test_hal_key_path_respects_runtime_override_and_uid_default() {
 #[test]
 #[serial]
 fn test_key_manager_enable_disable() {
-    let mut manager = KeyManager::default();
+    let mut manager = match KeyManager::new() {
+        Ok(manager) => manager,
+        Err(error) => {
+            eprintln!(
+                "skipping test_key_manager_enable_disable: KeyManager::new() failed: {error}"
+            );
+            return;
+        }
+    };
     #[cfg(all(target_os = "macos", feature = "hal"))]
     let starts_enabled = manager.is_enabled();
     #[cfg(all(target_os = "macos", feature = "hal"))]
@@ -406,7 +426,16 @@ fn test_published_hal_key_copy_is_0600() {
     use std::os::unix::fs::PermissionsExt;
 
     // Triggers create_new_key + publish_hal_key_copy as a side effect.
-    let manager = KeyManager::default();
+    let manager = match KeyManager::new() {
+        Ok(manager) => manager,
+        Err(error) => {
+            eprintln!(
+                "skipping test_published_hal_key_copy_is_0600: KeyManager::new() \
+                 failed: {error}"
+            );
+            return;
+        }
+    };
 
     if !manager.is_enabled() {
         // KeyManager::new() returned Err -- usually because the
@@ -466,7 +495,7 @@ fn test_socket_path_respects_override_or_user_runtime() {
         if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
             assert_eq!(path, PathBuf::from(local).join("sotf").join("daemon.sock"));
         } else {
-            assert!(!path.starts_with(Path::new("C:\\ProgramData")));
+            assert!(!path.starts_with(std::path::Path::new("C:\\ProgramData")));
             assert!(path.ends_with(PathBuf::from("sotf").join("daemon.sock")));
         }
         return;
@@ -516,7 +545,16 @@ fn test_key_manager_stub_does_not_pretend_to_rotate() {
 fn test_key_manager_force_rotate_changes_fingerprint() {
     use std::os::unix::fs::PermissionsExt;
 
-    let mut manager = KeyManager::default();
+    let mut manager = match KeyManager::new() {
+        Ok(manager) => manager,
+        Err(error) => {
+            eprintln!(
+                "skipping test_key_manager_force_rotate_changes_fingerprint: \
+                 KeyManager::new() failed: {error}"
+            );
+            return;
+        }
+    };
     if !manager.is_enabled() {
         eprintln!(
             "skipping test_key_manager_force_rotate_changes_fingerprint: \
@@ -566,4 +604,42 @@ fn test_socket_path_explicit_override_is_absolute() {
         secure_socket_path_from_env(Some(OsString::from(explicit_path)), None, None, None, 42);
     assert_eq!(explicit, PathBuf::from(explicit_path));
     assert!(explicit.is_absolute());
+}
+
+#[cfg(all(target_os = "macos", feature = "hal"))]
+#[test]
+#[serial]
+fn test_zero_session_key_is_rejected() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let root = tempfile::tempdir().expect("temp runtime");
+    let key_path = root.path().join("session.key");
+    {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key_path)
+            .expect("create zero key file");
+        file.write_all(&[0u8; 32]).expect("write zero key");
+        file.sync_all().expect("sync zero key file");
+    }
+
+    let previous = std::env::var_os("SOTF_DAEMON_SESSION_KEY_PATH");
+    // SAFETY: this test is #[serial] and restores the previous value
+    // before returning, so no concurrent test observes the override.
+    unsafe { std::env::set_var("SOTF_DAEMON_SESSION_KEY_PATH", &key_path) };
+    let result = KeyManager::new();
+    match previous {
+        // SAFETY: same #[serial] isolation as the set above.
+        Some(value) => unsafe { std::env::set_var("SOTF_DAEMON_SESSION_KEY_PATH", value) },
+        None => unsafe { std::env::remove_var("SOTF_DAEMON_SESSION_KEY_PATH") },
+    }
+
+    let error = match result {
+        Ok(_) => panic!("an all-zero session key must be rejected, not used"),
+        Err(error) => error,
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
 }
