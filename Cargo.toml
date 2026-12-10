@@ -10,6 +10,7 @@ version = "0.7.20"
 authors = ["Pierre F. Aubert pierre@spinorama.org"]
 description = "System-wide audio capture, plugin-chain processing, and hardware output"
 edition = "2024"
+rust-version = "1.99.0"
 documentation = "https://github.com/pierreaubert/all_of_sotf"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/pierreaubert/all_of_sotf"
