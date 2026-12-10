@@ -23,7 +23,6 @@ mod cpal_capture;
 
 use allocation::Window;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -94,9 +93,7 @@ where
 {
     let samples = frames * channels;
     let capacity = samples * 8;
-    let queue = Arc::new(cpal_capture::CaptureQueue::new(VecDeque::with_capacity(
-        capacity,
-    )));
+    let queue = Arc::new(cpal_capture::CaptureQueue::with_capacity_samples(capacity));
     let drops = Arc::new(AtomicU64::new(0));
     let mut callback = cpal_capture::make_input_callback(
         Arc::clone(&queue),
@@ -108,22 +105,23 @@ where
     let data = vec![T::from_sample(0.25_f32); samples];
     // The control thread prepares storage. The callback thread has never used
     // this mutex (or any parking_lot lock) before its first observed call.
-    let reserved = queue.lock().capacity();
+    let reserved = queue.capacity_samples();
     if mode == "poisoned" {
         let poisoned = Arc::clone(&queue);
         assert!(
             std::thread::Builder::new()
                 .name("poison-fixture".into())
                 .spawn(move || {
-                    let mut queued = poisoned.lock();
-                    queued.extend([-9.0; 3]);
-                    panic!("partial frame from an interrupted consumer");
+                    // Hold the producer endpoint through unwinding; no chunk
+                    // was committed, so recovery keeps the ring consistent.
+                    let _guard = poisoned.lock_producer();
+                    panic!("interrupted producer");
                 })?
                 .join()
                 .is_err()
         );
     }
-    let held = (mode == "contended").then(|| queue.lock());
+    let held = (mode == "contended").then(|| queue.lock_producer());
     let worker_queue = Arc::clone(&queue);
     let (finished, finished_rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -152,23 +150,24 @@ where
             deallocations += counts.deallocations;
             times.push(elapsed);
             if mode == "drain" {
-                queue.lock().clear();
+                queue.clear();
             }
         }
         finished.send(()).unwrap();
-        let queued = queue.lock();
-        assert!(queued.len().is_multiple_of(channels));
-        assert_eq!(queued.capacity(), reserved);
+        assert_eq!(queue.capacity_samples(), reserved);
+        let mut retained = vec![0.0f32; capacity];
+        let retained_frames = cpal_capture::drain_frames(&queue, channels, &mut retained);
+        let retained_samples = &retained[..retained_frames * channels];
         assert!(
-            queued
+            retained_samples
                 .iter()
                 .all(|sample| sample.is_finite() && (*sample - 0.25).abs() < 0.001)
         );
         if mode == "contended" {
-            assert!(queued.is_empty());
+            assert!(retained_samples.is_empty());
             assert_eq!(drops.load(Ordering::Relaxed), (frames * 2_000) as u64);
         } else if mode == "overflow" || mode == "poisoned" {
-            assert_eq!(queued.len(), capacity);
+            assert_eq!(retained_samples.len(), capacity);
             assert_eq!(drops.load(Ordering::Relaxed), (frames * 1_992) as u64);
         } else {
             assert_eq!(drops.load(Ordering::Relaxed), 0);

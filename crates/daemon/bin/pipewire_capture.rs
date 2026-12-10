@@ -7,7 +7,7 @@
 //! the sink node with `stream.capture-sink=true`.
 //!
 //! Shape mirrors `cpal_capture`: a realtime callback pushes f32
-//! samples into the same bounded drop-oldest queue, the control
+//! samples into the same bounded rtrb queue, the control
 //! thread owns lifecycle, and `CaptureSource` exposes the queue to
 //! the engine decoder. If PipeWire or the virtual sink is missing,
 //! the driver stays *inactive* (initialized, not installed) instead
@@ -93,7 +93,7 @@ impl CaptureInput for PwCaptureReader {
         if !state.installed || self.failed.load(Ordering::Acquire) {
             return 0;
         }
-        self.queue.lock().len() / state.actual_channels.max(1) as usize
+        self.queue.len_samples() / state.actual_channels.max(1) as usize
     }
 
     fn read_frames(&self, buffer: &mut [f32], expected: DriverConfig) -> usize {
@@ -145,8 +145,8 @@ impl PipeWireCaptureDriver {
     pub fn new() -> Self {
         Self {
             state: Arc::new(Mutex::new(PwCaptureState::default())),
-            queue: Arc::new(CaptureQueue::new(
-                std::collections::VecDeque::with_capacity(DEFAULT_BUFFER_FRAMES as usize * 2 * 8),
+            queue: Arc::new(CaptureQueue::with_capacity_samples(
+                DEFAULT_BUFFER_FRAMES as usize * 2 * 8,
             )),
             queue_capacity_samples: Arc::new(AtomicUsize::new(
                 DEFAULT_BUFFER_FRAMES as usize * 2 * 8,
@@ -163,10 +163,9 @@ impl PipeWireCaptureDriver {
             .saturating_mul(channels.max(1) as usize)
             .saturating_mul(8)
             .max(1);
-        let mut queue = self.queue.lock();
-        queue.clear();
-        let additional = capacity.saturating_sub(queue.len());
-        queue.reserve(additional);
+        // Ring capacity is fixed per ring; resize discards queued samples,
+        // matching the previous clear-on-reconfigure semantics.
+        self.queue.resize(capacity);
         self.queue_capacity_samples
             .store(capacity, Ordering::Relaxed);
     }
@@ -501,7 +500,7 @@ impl AudioDriver for PipeWireCaptureDriver {
         let mut state = self.state.lock();
         state.initialized = false;
         state.installed = false;
-        self.queue.lock().clear();
+        self.queue.clear();
     }
 
     fn status(&self) -> DriverStatus {
@@ -543,7 +542,7 @@ impl AudioDriver for PipeWireCaptureDriver {
             return 0;
         }
         let channels = self.state.lock().actual_channels.max(1) as usize;
-        self.queue.lock().len() / channels
+        self.queue.len_samples() / channels
     }
 
     fn sample_rate(&self) -> u32 {
@@ -591,6 +590,12 @@ impl AudioDriver for PipeWireCaptureDriver {
                 return ConfigResult::Error(error);
             }
             let state = self.state.lock();
+            if self.running.is_none() || !state.installed {
+                self.stream_failed.store(true, Ordering::Release);
+                return ConfigResult::Error(DriverError::not_available(
+                    "pipewire capture reconnect failed",
+                ));
+            }
             if state.actual_rate != config.sample_rate_or(state.actual_rate)
                 || state.actual_channels != config.channel_count_or(state.actual_channels)
             {

@@ -12,9 +12,13 @@ parking_lot.workspace = true
 log.workspace = true
 serde_json.workspace = true
 libc.workspace = true
+rtrb = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[dev-dependencies]
+sotf-engine = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

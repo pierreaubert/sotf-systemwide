@@ -18,15 +18,18 @@
 //!   is `NullDriver`.
 //!
 //! The realtime input callback converts every hardware sample format to `f32`
-//! and pushes it into a bounded queue; `read_audio` drains complete
-//! interleaved frames. The queue never grows without bound: on overflow the
-//! oldest samples are dropped and counted (`overflow_count`), so a stalled
-//! consumer degrades to latency instead of memory growth. The callback uses
-//! `try_lock` so it never blocks the realtime thread on the consumer.
+//! and writes it into a bounded `rtrb` SPSC ring in one bulk chunk;
+//! `read_audio` drains complete interleaved frames in one bulk chunk. The
+//! ring never grows without bound: a block that does not fit whole is
+//! dropped and counted (`overflow_count`), so a stalled consumer degrades
+//! to counted loss instead of memory growth or producer-side eviction.
+//! The callback only `try_lock`s the producer endpoint, so it never blocks
+//! the realtime thread; endpoint locks are held only for the bulk
+//! chunk copy, never across consumer processing.
 //!
 //! The module depends only on external crates (`cpal`, `driver_common`,
-//! `parking_lot`, `log`), never on other daemon modules, so the full file
-//! compiles standalone against the real crates for verification.
+//! `parking_lot`, `rtrb`, `log`), never on other daemon modules, so the
+//! full file compiles standalone against the real crates for verification.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, SizedSample, Stream, StreamConfig};
@@ -34,7 +37,7 @@ use driver_common::{
     AudioDriver, CaptureInput, CaptureSource, ConfigResult, DriverConfig, DriverError, DriverStatus,
 };
 use parking_lot::Mutex;
-use std::collections::VecDeque;
+use rtrb::RingBuffer;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -78,48 +81,106 @@ const DEFAULT_BUFFER_FRAMES: u32 = 512;
 /// Queue capacity as a multiple of one driver buffer (`frames * channels`).
 const RING_CAPACITY_MULTIPLE: usize = 8;
 
-/// Fixed-capacity audio queue without parking_lot's allocating deadlock tracker.
+/// Bounded SPSC sample ring shared as `Arc<CaptureQueue>`.
 ///
-/// Only the consumer/control path blocks. A callback uses `try_lock` and drops
-/// complete incoming frames on contention. After a panic, discard any partial
-/// interleaved frame before reusing the reserved storage; recovery never grows it.
+/// The single producer is the device callback (`try_lock` only, bulk
+/// `write_chunk_uninit` + one `commit` per block); the single consumer is
+/// the processing path draining via `CaptureInput`/`read_audio` (bulk
+/// `read_chunk` + one `commit_all`). Each endpoint sits behind its own
+/// mutex only because the endpoints must be shared through the `Arc` and
+/// replaced atomically on resize: the producer mutex is never taken by
+/// consumer-only operations (and vice versa), so in steady state neither
+/// lock is contended and neither is held across processing. Lock order
+/// wherever both are taken (`clear`, `resize`) is producer, then consumer.
+///
+/// Capacity is fixed at construction (samples). `resize` swaps in a fresh
+/// ring under both endpoint locks and discards queued samples, matching
+/// the previous clear-on-reconfigure semantics; a callback that loses the
+/// `try_lock` race during the swap drops and counts its block. Poison
+/// recovery takes the endpoint back via `into_inner`: an uncommitted
+/// write chunk never advanced the ring tail, so the ring stays consistent.
 #[derive(Debug)]
-pub(crate) struct CaptureQueue(std::sync::Mutex<VecDeque<f32>>);
+pub(crate) struct CaptureQueue {
+    producer: std::sync::Mutex<rtrb::Producer<f32>>,
+    consumer: std::sync::Mutex<rtrb::Consumer<f32>>,
+}
 
 impl CaptureQueue {
-    pub(crate) fn new(samples: VecDeque<f32>) -> Self {
-        let queue = Self(std::sync::Mutex::new(samples));
+    pub(crate) fn with_capacity_samples(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        let (producer, consumer) = RingBuffer::<f32>::new(capacity);
+        let queue = Self {
+            producer: std::sync::Mutex::new(producer),
+            consumer: std::sync::Mutex::new(consumer),
+        };
         // Some std backends (including Darwin pthread mutexes) lazily allocate
-        // their backing object. Initialize it on this control thread before
-        // publishing the queue to a fresh device callback thread.
-        drop(queue.lock());
+        // their backing object. Initialize both endpoints on this control
+        // thread before publishing the queue to a fresh device callback thread.
+        drop(queue.producer.lock());
+        drop(queue.consumer.lock());
         queue
     }
 
-    fn recover<'a>(
-        &'a self,
-        result: std::sync::LockResult<std::sync::MutexGuard<'a, VecDeque<f32>>>,
-    ) -> std::sync::MutexGuard<'a, VecDeque<f32>> {
-        result.unwrap_or_else(|poisoned| {
-            let mut queue = poisoned.into_inner();
-            // f32 has no destructor. clear() retains capacity and drops every
-            // pre-panic sample, including a potentially incomplete frame.
-            queue.clear();
-            self.0.clear_poison();
-            queue
-        })
+    pub(crate) fn capacity_samples(&self) -> usize {
+        self.lock_producer().buffer().capacity()
     }
 
-    pub(crate) fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<f32>> {
-        self.recover(self.0.lock())
+    pub(crate) fn len_samples(&self) -> usize {
+        self.lock_consumer().slots()
     }
 
-    fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, VecDeque<f32>>> {
-        match self.0.try_lock() {
-            Ok(queue) => Some(queue),
-            Err(std::sync::TryLockError::WouldBlock) => None,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(self.recover(Err(poisoned))),
+    pub(crate) fn clear(&self) {
+        let _producer = self.lock_producer();
+        let mut consumer = self.lock_consumer();
+        let slots = consumer.slots();
+        if let Ok(chunk) = consumer.read_chunk(slots) {
+            chunk.commit_all();
         }
+    }
+
+    pub(crate) fn resize(&self, capacity: usize) {
+        let capacity = capacity.max(1);
+        let (producer, consumer) = RingBuffer::<f32>::new(capacity);
+        let mut producer_guard = self.lock_producer();
+        let mut consumer_guard = self.lock_consumer();
+        *producer_guard = producer;
+        *consumer_guard = consumer;
+    }
+
+    /// Take the producer endpoint. Control/test paths only; the realtime
+    /// callback uses `try_lock_producer` and must never block.
+    pub(crate) fn lock_producer(&self) -> std::sync::MutexGuard<'_, rtrb::Producer<f32>> {
+        Self::recover(self.producer.lock())
+    }
+
+    fn try_lock_producer(&self) -> Option<std::sync::MutexGuard<'_, rtrb::Producer<f32>>> {
+        match self.producer.try_lock() {
+            Ok(producer) => Some(producer),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(Self::recover(Err(poisoned))),
+        }
+    }
+
+    fn lock_consumer(&self) -> std::sync::MutexGuard<'_, rtrb::Consumer<f32>> {
+        Self::recover(self.consumer.lock())
+    }
+
+    fn recover<T>(
+        result: std::sync::LockResult<std::sync::MutexGuard<'_, T>>,
+    ) -> std::sync::MutexGuard<'_, T> {
+        result.unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[cfg(test)]
+    fn seed_samples(&self, samples: &[f32]) {
+        let mut producer = self.lock_producer();
+        assert!(
+            producer.slots() >= samples.len(),
+            "seed overflows ring: {} samples into {} slots",
+            samples.len(),
+            producer.slots()
+        );
+        let _ = producer.push_partial_slice(samples);
     }
 }
 
@@ -199,7 +260,7 @@ impl std::fmt::Debug for CpalCaptureDriver {
         formatter
             .debug_struct("CpalCaptureDriver")
             .field("state", &*state)
-            .field("queued_samples", &self.queue.lock().len())
+            .field("queued_samples", &self.queue.len_samples())
             .field("stream_live", &self.stream.is_some())
             .finish()
     }
@@ -231,9 +292,9 @@ impl CpalCaptureDriver {
                 actual_channels: 2,
                 actual_frames: DEFAULT_BUFFER_FRAMES,
             })),
-            queue: Arc::new(CaptureQueue::new(VecDeque::with_capacity(
+            queue: Arc::new(CaptureQueue::with_capacity_samples(
                 DEFAULT_BUFFER_FRAMES as usize * 2 * RING_CAPACITY_MULTIPLE,
-            ))),
+            )),
             queue_capacity_samples: Arc::new(AtomicUsize::new(
                 DEFAULT_BUFFER_FRAMES as usize * 2 * RING_CAPACITY_MULTIPLE,
             )),
@@ -253,7 +314,7 @@ impl CpalCaptureDriver {
 
     /// Push samples as the realtime callback would (test seam).
     ///
-    /// Applies the same bound-and-drop-oldest rule as the input callback so
+    /// Applies the same drop-whole-block rule as the input callback so
     /// queue discipline is testable without audio hardware.
     #[cfg(test)]
     fn push_test_samples(&self, samples: &[f32]) {
@@ -279,12 +340,11 @@ impl CpalCaptureDriver {
             .saturating_mul(channels.max(1) as usize)
             .saturating_mul(RING_CAPACITY_MULTIPLE)
             .max(1);
-        let mut queue = self.queue.lock();
-        queue.clear();
-        let additional = capacity.saturating_sub(queue.len());
-        queue.reserve(additional);
+        // Ring capacity is fixed per ring; resize discards queued samples,
+        // matching the previous clear-on-reconfigure semantics.
+        self.queue.resize(capacity);
         self.queue_capacity_samples
-            .store(capacity, Ordering::Relaxed);
+            .store(self.queue.capacity_samples(), Ordering::Relaxed);
     }
 }
 
@@ -346,7 +406,7 @@ impl CaptureInput for CpalCaptureReader {
         if !state.installed || self.failed.load(Ordering::Acquire) {
             return 0;
         }
-        self.queue.lock().len() / state.actual_channels.max(1) as usize
+        self.queue.len_samples() / state.actual_channels.max(1) as usize
     }
 
     fn read_frames(&self, buffer: &mut [f32], expected: DriverConfig) -> usize {
@@ -363,8 +423,16 @@ impl CaptureInput for CpalCaptureReader {
     }
 }
 
-/// Push converted samples, dropping the oldest on overflow (shared by the
-/// realtime callback and the test seam so both obey one discipline).
+/// Push one converted block into the ring (shared by the realtime
+/// callback and the test seam so both obey one discipline).
+///
+/// Bulk discipline: a single `write_chunk_uninit` + `commit` per block,
+/// never per-sample ring operations. If the whole block does not fit in
+/// the currently free slots (or the configured capacity), the block is
+/// dropped whole and its frames are counted; the producer never blocks
+/// and never evicts older samples. Conversion and the finiteness
+/// sanitize happen in the same single pass that fills the chunk slots,
+/// so no sample is scanned twice on the realtime path.
 pub(crate) fn push_samples(
     queue: &Arc<CaptureQueue>,
     capacity: &Arc<AtomicUsize>,
@@ -376,62 +444,75 @@ pub(crate) fn push_samples(
         return;
     }
     let frames = samples.len() / channels;
-    let Some(mut guard) = queue.try_lock() else {
+    if frames == 0 {
+        return;
+    }
+    let block_samples = frames * channels;
+    let Some(mut producer) = queue.try_lock_producer() else {
         drops.fetch_add(frames as u64, Ordering::Relaxed);
         return;
     };
-    let cap = capacity.load(Ordering::Relaxed) / channels * channels;
-    // Capacity is reserved on the control thread before publication. Never
-    // grow here, including when a test or bad reconfiguration violates it.
-    if cap < channels || cap > guard.capacity() {
+    // The ring capacity is fixed at construction/resize on the control
+    // thread. The atomic mirrors it for callers that snapshot geometry;
+    // taking the minimum keeps a stale atomic from ever overrunning it.
+    let cap = (capacity
+        .load(Ordering::Relaxed)
+        .min(producer.buffer().capacity())
+        / channels)
+        * channels;
+    if cap < channels || block_samples > cap || block_samples > producer.slots() {
         drops.fetch_add(frames as u64, Ordering::Relaxed);
         return;
     }
-    let skipped_frames = frames.saturating_sub(cap / channels);
-    if skipped_frames > 0 {
-        let _ = samples.nth(skipped_frames * channels - 1);
-        drops.fetch_add(skipped_frames as u64, Ordering::Relaxed);
+    let Ok(mut chunk) = producer.write_chunk_uninit(block_samples) else {
+        drops.fetch_add(frames as u64, Ordering::Relaxed);
+        return;
+    };
+    let (first, second) = chunk.as_mut_slices();
+    for slot in first.iter_mut().chain(second.iter_mut()) {
+        // The caller uses slice iterators, so `next` always yields; the
+        // fallback keeps a misbehaving iterator from panicking on the
+        // realtime path. Non-finite samples must not leak into DSP.
+        let sample = samples
+            .next()
+            .filter(|sample| sample.is_finite())
+            .unwrap_or(0.0);
+        slot.write(sample);
     }
-    for _ in skipped_frames..frames {
-        if guard.len() + channels > cap {
-            for _ in 0..channels {
-                guard.pop_front();
-            }
-            drops.fetch_add(1, Ordering::Relaxed);
-        }
-        for _ in 0..channels {
-            // The caller uses slice iterators. Missing/non-finite samples
-            // cannot leak invalid values into downstream DSP.
-            let sample = samples
-                .next()
-                .filter(|sample| sample.is_finite())
-                .unwrap_or(0.0);
-            guard.push_back(sample);
-        }
-    }
+    // SAFETY: every slot in the chunk was initialized above: the iterator
+    // is exact-size with `block_samples` items for this block, and any
+    // shortfall falls back to `0.0`, so all slots hold a valid `f32`.
+    unsafe { chunk.commit(block_samples) };
 }
 
 /// Drain complete interleaved frames from `queue` into `buffer`.
 ///
-/// Writes exactly `frames * channels` samples and never touches the
-/// partial-frame tail; returns the frame count. An empty queue (underrun)
-/// returns `0` and leaves `buffer` untouched.
+/// One bulk `read_chunk` + `commit_all`: writes exactly
+/// `frames * channels` samples and never touches the partial-frame tail;
+/// returns the frame count. An empty queue (underrun) returns `0` and
+/// leaves `buffer` untouched.
 pub(crate) fn drain_frames(queue: &CaptureQueue, channels: usize, buffer: &mut [f32]) -> usize {
     let channels = channels.max(1);
     let complete_samples = buffer.len() - (buffer.len() % channels);
     if complete_samples == 0 {
         return 0;
     }
-    let mut guard = queue.lock();
-    let frames = (complete_samples / channels).min(guard.len() / channels);
+    let mut consumer = queue.lock_consumer();
+    // The producer only ever adds samples, so a count taken from `slots`
+    // cannot shrink under us before `read_chunk`.
+    let frames = (complete_samples / channels).min(consumer.slots() / channels);
     if frames == 0 {
         return 0;
     }
-    for slot in buffer[..frames * channels].iter_mut() {
-        // `frames` is bounded by `guard.len() / channels`, so the queue
-        // cannot empty mid-drain; the fallback is unreachable in practice.
-        *slot = guard.pop_front().unwrap_or(0.0);
-    }
+    let samples = frames * channels;
+    let Ok(chunk) = consumer.read_chunk(samples) else {
+        return 0;
+    };
+    let (first, second) = chunk.as_slices();
+    let (dst_first, dst_second) = buffer[..samples].split_at_mut(first.len());
+    dst_first.copy_from_slice(first);
+    dst_second.copy_from_slice(second);
+    chunk.commit_all();
     frames
 }
 
@@ -454,6 +535,14 @@ pub(crate) fn make_input_callback<T: Copy + 'static>(
     }
 }
 
+struct StreamSink {
+    queue: Arc<CaptureQueue>,
+    capacity: Arc<AtomicUsize>,
+    drops: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
+    diagnostics: Arc<CaptureDiagnostics>,
+}
+
 /// Build an input stream converting hardware samples of type `T` to `f32`.
 ///
 /// Conversion is a `fn` parameter rather than a generic `Sample` bound because
@@ -462,16 +551,19 @@ pub(crate) fn make_input_callback<T: Copy + 'static>(
 fn build_stream_for_format<T>(
     device: &cpal::Device,
     config: &StreamConfig,
-    queue: Arc<CaptureQueue>,
-    capacity: Arc<AtomicUsize>,
-    drops: Arc<AtomicU64>,
-    failed: Arc<AtomicBool>,
-    diagnostics: Arc<CaptureDiagnostics>,
+    sink: StreamSink,
     convert: fn(T) -> f32,
 ) -> Result<Stream, cpal::Error>
 where
     T: SizedSample + Copy + 'static,
 {
+    let StreamSink {
+        queue,
+        capacity,
+        drops,
+        failed,
+        diagnostics,
+    } = sink;
     let mut callback =
         make_input_callback(queue, capacity, drops, config.channels as usize, convert);
     device.build_input_stream(
@@ -486,136 +578,44 @@ fn build_stream(
     device: &cpal::Device,
     config: &StreamConfig,
     format: SampleFormat,
-    queue: Arc<CaptureQueue>,
-    capacity: Arc<AtomicUsize>,
-    drops: Arc<AtomicU64>,
-    failed: Arc<AtomicBool>,
-    diagnostics: Arc<CaptureDiagnostics>,
+    sink: StreamSink,
 ) -> Result<Stream, cpal::Error> {
     // `SampleFormat` is non-exhaustive, so the wildcard arm is required: a
     // future format degrades to "unsupported config" instead of breaking the
     // match.
     match format {
-        SampleFormat::I8 => build_stream_for_format::<i8>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::I16 => build_stream_for_format::<i16>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::I24 => build_stream_for_format::<cpal::I24>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::I32 => build_stream_for_format::<i32>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::I64 => build_stream_for_format::<i64>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::U8 => build_stream_for_format::<u8>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::U16 => build_stream_for_format::<u16>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::U24 => build_stream_for_format::<cpal::U24>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::U32 => build_stream_for_format::<u32>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::U64 => build_stream_for_format::<u64>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::F32 => build_stream_for_format::<f32>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
-        SampleFormat::F64 => build_stream_for_format::<f64>(
-            device,
-            config,
-            queue,
-            capacity,
-            drops,
-            failed,
-            diagnostics,
-            |s| s.to_sample(),
-        ),
+        SampleFormat::I8 => build_stream_for_format::<i8>(device, config, sink, |s| s.to_sample()),
+        SampleFormat::I16 => {
+            build_stream_for_format::<i16>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::I24 => {
+            build_stream_for_format::<cpal::I24>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::I32 => {
+            build_stream_for_format::<i32>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::I64 => {
+            build_stream_for_format::<i64>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::U8 => build_stream_for_format::<u8>(device, config, sink, |s| s.to_sample()),
+        SampleFormat::U16 => {
+            build_stream_for_format::<u16>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::U24 => {
+            build_stream_for_format::<cpal::U24>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::U32 => {
+            build_stream_for_format::<u32>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::U64 => {
+            build_stream_for_format::<u64>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::F32 => {
+            build_stream_for_format::<f32>(device, config, sink, |s| s.to_sample())
+        }
+        SampleFormat::F64 => {
+            build_stream_for_format::<f64>(device, config, sink, |s| s.to_sample())
+        }
         _ => Err(cpal::ErrorKind::UnsupportedConfig.into()),
     }
 }
@@ -837,11 +837,13 @@ impl AudioDriver for CpalCaptureDriver {
             &device,
             &stream_config,
             supported_config.sample_format(),
-            Arc::clone(&self.queue),
-            Arc::clone(&self.queue_capacity_samples),
-            Arc::clone(&self.overflow_drops),
-            Arc::clone(&self.stream_failed),
-            Arc::clone(&self.diagnostics),
+            StreamSink {
+                queue: Arc::clone(&self.queue),
+                capacity: Arc::clone(&self.queue_capacity_samples),
+                drops: Arc::clone(&self.overflow_drops),
+                failed: Arc::clone(&self.stream_failed),
+                diagnostics: Arc::clone(&self.diagnostics),
+            },
         ) {
             Ok(stream) => {
                 {
@@ -887,7 +889,7 @@ impl AudioDriver for CpalCaptureDriver {
         let mut state = self.state.lock();
         state.initialized = false;
         state.installed = false;
-        self.queue.lock().clear();
+        self.queue.clear();
     }
 
     fn status(&self) -> DriverStatus {
@@ -929,7 +931,7 @@ impl AudioDriver for CpalCaptureDriver {
             return 0;
         }
         let channels = self.state.lock().actual_channels.max(1) as usize;
-        self.queue.lock().len() / channels
+        self.queue.len_samples() / channels
     }
 
     fn sample_rate(&self) -> u32 {
@@ -995,7 +997,7 @@ impl AudioDriver for CpalCaptureDriver {
 
         // Rebuild the stream so the running capture honors the request.
         self.stream = None;
-        self.queue.lock().clear();
+        self.queue.clear();
         // Temporarily clear `initialized` so `initialize` rebuilds.
         self.state.lock().initialized = false;
         self.state.lock().installed = false;
@@ -1145,22 +1147,24 @@ mod tests {
 
     #[test]
     fn drain_writes_complete_frames_and_preserves_tail() {
-        let queue = CaptureQueue::new(VecDeque::from([1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]));
+        let queue = CaptureQueue::with_capacity_samples(16);
+        queue.seed_samples(&[1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
         let mut buffer = vec![f32::NAN; 7];
         // 7 queued samples at 2 channels: 3 frames written, tail untouched.
         assert_eq!(drain_frames(&queue, 2, &mut buffer), 3);
         assert_eq!(buffer[..6], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
         assert!(buffer[6].is_nan(), "partial-frame tail must stay untouched");
-        assert_eq!(queue.lock().len(), 1);
+        assert_eq!(queue.len_samples(), 1);
     }
 
     #[test]
     fn drain_reports_underrun_without_touching_buffer() {
-        let queue = CaptureQueue::new(VecDeque::from([1.0f32]));
+        let queue = CaptureQueue::with_capacity_samples(16);
+        queue.seed_samples(&[1.0f32]);
         let mut buffer = vec![9.0; 4];
         assert_eq!(drain_frames(&queue, 2, &mut buffer), 0);
         assert_eq!(buffer, vec![9.0; 4]);
-        assert_eq!(queue.lock().len(), 1);
+        assert_eq!(queue.len_samples(), 1);
     }
 
     #[test]
@@ -1174,48 +1178,99 @@ mod tests {
     }
 
     #[test]
-    fn overflow_drops_oldest_and_counts() {
+    fn overflow_drops_new_blocks_and_counts() {
         let driver = CpalCaptureDriver::new();
         driver.state.lock().actual_channels = 1;
         driver.refresh_capacity(64, 1);
-        let samples: Vec<f32> = (0..600).map(|index| index as f32).collect();
-        driver.push_test_samples(&samples);
-        // Capacity is 64 * 1 * 8 = 512; the first 88 samples were dropped.
-        assert_eq!(driver.overflow_count(), 88);
+        // Nine 64-sample blocks into a 512-sample ring: the first eight
+        // fill it, the ninth is dropped whole and counted in frames.
+        for block in 0..9 {
+            driver.push_test_samples(&vec![block as f32; 64]);
+        }
+        assert_eq!(driver.overflow_count(), 64);
         assert_eq!(driver.available_frames(), 512);
-        let queue = driver.queue.lock();
-        assert_eq!(queue[0], 88.0);
-        assert_eq!(queue[511], 599.0);
+        let mut retained = vec![f32::NAN; 512];
+        assert_eq!(drain_frames(&driver.queue, 1, &mut retained), 512);
+        assert_eq!(retained[0], 0.0, "oldest block is retained, not evicted");
+        assert_eq!(retained[511], 7.0, "last retained block is block 7");
+    }
+
+    #[test]
+    fn full_queue_drops_new_blocks_and_counts_without_growing() {
+        // Producer (test thread) fills faster than the withheld consumer:
+        // memory stays bounded at capacity, whole new blocks are dropped
+        // and counted, the oldest retained samples are untouched, and the
+        // producer never blocks (join is timeout-guarded).
+        let driver = CpalCaptureDriver::new();
+        driver.state.lock().actual_channels = 1;
+        driver.refresh_capacity(64, 1); // capacity: 64 * 1 * 8 = 512 samples
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let queue = Arc::clone(&driver.queue);
+        let capacity = Arc::clone(&driver.queue_capacity_samples);
+        let drops = Arc::clone(&driver.overflow_drops);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let producer = std::thread::spawn(move || {
+            let mut block = 0.0f32;
+            while !worker_stop.load(Ordering::Acquire) {
+                push_samples(&queue, &capacity, &drops, 1, std::iter::repeat_n(block, 64));
+                block += 1.0;
+            }
+            let _ = done_tx.send(());
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        stop.store(true, Ordering::Release);
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("producer must never block on a full queue");
+        producer.join().expect("producer joined");
+        assert_eq!(driver.available_frames(), 512, "queue stays bounded");
+        assert!(
+            driver.overflow_count() > 0,
+            "dropped blocks must be counted"
+        );
+        let mut first = [f32::NAN; 64];
+        assert_eq!(drain_frames(&driver.queue, 1, &mut first), 64);
+        assert_eq!(first, [0.0; 64], "oldest retained block is untouched");
     }
 
     #[test]
     fn callback_queue_preserves_stereo_frames_without_growing() {
         let driver = CpalCaptureDriver::new();
-        driver.refresh_capacity(64, 2);
-        let reserved = driver.queue.lock().capacity();
-        let samples: Vec<f32> = (0..1201).map(|index| index as f32).collect();
-        driver.push_test_samples(&samples);
-        let queue = driver.queue.lock();
+        driver.refresh_capacity(64, 2); // capacity: 64 * 2 * 8 = 1024 samples
+        let reserved = driver.queue.capacity_samples();
+        // Nine 64-frame stereo blocks: eight fill the ring, the ninth is
+        // dropped whole. Retained samples keep their exact order/values.
+        for block in 0..9i32 {
+            let samples: Vec<f32> = (block * 128..block * 128 + 128)
+                .map(|index| index as f32)
+                .collect();
+            driver.push_test_samples(&samples);
+        }
         assert_eq!(
-            queue.capacity(),
+            driver.queue.capacity_samples(),
             reserved,
-            "callback must use reserved storage"
+            "callback must use the fixed ring storage"
         );
-        assert_eq!(queue.len(), 1024);
-        assert_eq!(queue[0], 176.0);
-        assert_eq!(queue[1], 177.0);
-        assert_eq!(queue[1023], 1199.0);
+        assert_eq!(driver.queue.len_samples(), 1024);
         assert_eq!(
             driver.overflow_count(),
-            88,
-            "drops are frames, including oversized input"
+            64,
+            "the dropped block is counted in frames"
         );
+        let mut retained = vec![f32::NAN; 1024];
+        assert_eq!(drain_frames(&driver.queue, 2, &mut retained), 512);
+        assert_eq!(retained[0], 0.0);
+        assert_eq!(retained[1], 1.0);
+        assert_eq!(retained[1023], 1023.0);
     }
 
     #[test]
     fn callback_contention_counts_complete_frames_and_never_waits() {
         let driver = CpalCaptureDriver::new();
-        let _consumer = driver.queue.lock();
+        // Holding the producer endpoint forces the callback's `try_lock`
+        // to fail, exactly as a concurrent resize/clear would.
+        let _producer = driver.queue.lock_producer();
         push_samples(
             &driver.queue,
             &driver.queue_capacity_samples,
@@ -1227,23 +1282,21 @@ mod tests {
     }
 
     #[test]
-    fn callback_poison_recovery_discards_partial_frames_and_preserves_storage() {
+    fn callback_poison_recovery_preserves_ring_and_capacity() {
         let driver = CpalCaptureDriver::new();
         driver.refresh_capacity(64, 2);
-        let reserved = driver.queue.lock().capacity();
+        let reserved = driver.queue.capacity_samples();
         let interrupted = Arc::clone(&driver.queue);
         assert!(
             std::thread::spawn(move || {
-                interrupted.lock().extend([-9.0; 3]);
-                // Hold the guard through unwinding to simulate a consumer dying
-                // after a partial interleaved operation.
-                let _guard = interrupted.lock();
-                panic!("interrupted consumer");
+                // Hold the producer endpoint through unwinding to simulate
+                // the callback dying mid-operation; no chunk was committed.
+                let _guard = interrupted.lock_producer();
+                panic!("interrupted producer");
             })
             .join()
             .is_err()
         );
-        assert!(driver.queue.0.is_poisoned());
         let mut callback = make_input_callback(
             Arc::clone(&driver.queue),
             Arc::clone(&driver.queue_capacity_samples),
@@ -1255,18 +1308,16 @@ mod tests {
         let mut output = [99.0; 6];
         assert_eq!(drain_frames(&driver.queue, 2, &mut output), 2);
         assert_eq!(output, [1.0, 2.0, 3.0, 4.0, 99.0, 99.0]);
-        assert!(!driver.queue.0.is_poisoned());
-        assert_eq!(driver.queue.lock().capacity(), reserved);
+        assert_eq!(driver.queue.capacity_samples(), reserved);
     }
 
     #[test]
     fn callback_sanitizes_non_finite_samples() {
         let driver = CpalCaptureDriver::new();
         driver.push_test_samples(&[f32::NAN, f32::INFINITY]);
-        assert_eq!(
-            driver.queue.lock().iter().copied().collect::<Vec<_>>(),
-            [0.0, 0.0]
-        );
+        let mut output = [9.0; 2];
+        assert_eq!(drain_frames(&driver.queue, 2, &mut output), 1);
+        assert_eq!(output, [0.0, 0.0]);
     }
 
     #[test]
@@ -1305,7 +1356,7 @@ mod tests {
         let worker_stop = Arc::clone(&stop);
         let producer = std::thread::spawn(move || {
             let mut pcm = [0_i16; 256];
-            for frame in pcm.chunks_exact_mut(2) {
+            for frame in pcm.as_chunks_mut::<2>().0 {
                 frame.copy_from_slice(&[16_384, -8_192]);
             }
             while !worker_stop.load(Ordering::Acquire) {
