@@ -153,9 +153,24 @@ Implementation and remaining verification are tracked in
 
 `systemwide` is the SOTF subsystem that captures operating-system audio,
 processes it through the SOTF plugin engine, and sends the processed signal to a
-physical output device. On macOS the capture side is a CoreAudio HAL virtual
-device. Other platforms currently fall back to a `NullDriver` while keeping the
-same daemon-facing driver abstraction.
+physical output device. On macOS, with the `hal` feature, the capture side is a
+CoreAudio HAL virtual device; the full HAL systemwide path is macOS-only (the
+`driver-hal` crate gates its driver, encryption, and shared-memory modules and
+its `HalDriver` exports behind `cfg(target_os = "macos")`). On Linux the daemon
+by default captures the system mix through the native PipeWire monitor driver
+(`PipeWireCaptureDriver`, an input stream targeted at the SotF Virtual sink's
+monitor) on GNU builds with the `pipewire-io` feature, or through the `cpal`
+capture driver with a manager-resolved monitor/virtual endpoint on other Linux
+builds. On Windows capture uses a WASAPI input stream through `cpal` — the
+recording endpoint named by `SOTF_CAPTURE_DEVICE`, not WASAPI loopback capture
+of the output device — and stays inactive when no endpoint is configured.
+Every other platform, including macOS builds without the `hal` feature, falls
+through default driver selection (absent an explicit
+`SOTF_SYSTEMWIDE_DRIVER` override) to `NullDriver`, whose `initialize()` now
+returns an error, so capture is explicitly refused — the daemon logs that audio
+capture is unavailable and starts no capture pipeline — instead of silently
+degrading to a status-only fallback. All platforms keep the same daemon-facing
+`AudioDriver` abstraction.
 
 The current code is split into four major surfaces:
 
@@ -163,7 +178,7 @@ The current code is split into four major surfaces:
 | --- | --- | --- |
 | Configbar toolbar | `crates/daemon/configbar/src/*.swift` | macOS menu bar app, daemon lifecycle, user commands, plugin rack UI, metering UI, hardware-device recovery polling, menu bar status icon |
 | Daemon | `crates/daemon/bin/sotf_daemon.rs` | IPC server, command authorization, playback lifecycle, plugin-chain orchestration, output device choice, encryption commands |
-| Driver abstraction | `../sotf-daw/crates/driver-common/src/lib.rs` | Cross-platform single-owner `AudioDriver` trait, `DriverStatus`, `DriverConfig`, `ConfigResult`, `DriverError`, `NullDriver` fallback |
+| Driver abstraction | `../sotf-daw/crates/driver-common/src/lib.rs` | Cross-platform single-owner `AudioDriver` trait, `DriverStatus`, `DriverConfig`, `ConfigResult`, `DriverError`, `NullDriver` (its `initialize()` errors; no silent fallback) |
 | macOS HAL bridge | `../sotf-daw/crates/driver-hal/src/*`, `swift/driver-hal/Sources/*` | Shared-memory protocol, encrypted audio records, CoreAudio HAL driver implementation, Rust `HalDriver` adapter |
 | Installer scripts | `scripts/build-systemwide.sh` | App bundle, package/DMG build, running-system quiesce, HAL driver replacement, stale runtime cleanup |
 
@@ -311,7 +326,8 @@ capture drivers:
   start) is also escalated to a restart after two consecutive latched probes:
   reachability alone is not health.
 
-On Linux the daemon captures through `PipeWireCaptureDriver`, a
+On Linux (GNU builds with the `pipewire-io` feature) the daemon captures
+through `PipeWireCaptureDriver`, a
 native PipeWire input stream targeted at the installer-provisioned
 SotF Virtual sink with `stream.capture-sink=true` (bounded
 drop-oldest queue shared with the cpal driver). Through ALSA the
@@ -324,9 +340,10 @@ back into the speakers. On Windows both the default driver and the explicit
 cpal driver require the recording endpoint named by `SOTF_CAPTURE_DEVICE`.
 A missing or ambiguous name leaves capture inactive. The daemon retries
 the named endpoint after removal. Routing the source apps through a virtual
-cable keeps processed output on a separate playback endpoint. `NullDriver` remains as the status-only
-fallback (`SOTF_SYSTEMWIDE_DRIVER=null`), and tests may select the
-deterministic lab driver.
+cable keeps processed output on a separate playback endpoint. `NullDriver`
+(`SOTF_SYSTEMWIDE_DRIVER=null`) is status-only and its `initialize()` errors,
+so it refuses capture rather than silently succeeding as a fallback; tests may
+select the deterministic lab driver.
 
 ## Component View
 
@@ -339,7 +356,9 @@ flowchart LR
     daemon --> manager[AudioEngineManager]
     daemon --> driverManager[DriverManager]
     driverManager --> driverCommon[AudioDriver trait]
-    driverCommon --> halDriver[HalDriver]
+    driverCommon --> halDriver[HalDriver - macOS]
+    driverCommon --> pipewireDriver[PipeWireCaptureDriver - Linux]
+    driverCommon --> cpalDriver[CpalCaptureDriver - Linux/Windows]
     driverCommon --> nullDriver[NullDriver]
     halDriver --> shm[SharedAudioBuffer]
     swiftHAL[Swift CoreAudio HAL driver] <--> shm
