@@ -292,7 +292,12 @@ fn create_platform_driver_for_choice(choice: Option<&str>) -> Box<dyn AudioDrive
 
     #[allow(unreachable_code)]
     {
-        log::info!("[DriverManager] No platform driver available, using NullDriver");
+        // NullDriver::initialize() errors with NotAvailable; surface that
+        // instead of letting the daemon look like a working capture driver.
+        log::warn!(
+            "[DriverManager] No platform driver available, using NullDriver: \
+             audio capture is unavailable on this platform"
+        );
         Box::new(driver_common::NullDriver::new())
     }
 }
@@ -793,11 +798,20 @@ mod tests {
 
     #[test]
     fn driver_override_can_force_null_driver() {
-        let driver = create_platform_driver_for_choice(Some("null"));
+        let mut driver = create_platform_driver_for_choice(Some("null"));
         let status = driver.status();
 
         assert_eq!(status.driver_name, "None");
         assert!(!status.platform_supported);
+        let error = driver
+            .initialize()
+            .expect_err("forced NullDriver must not report successful initialization");
+        assert!(matches!(error, DriverError::NotAvailable { .. }), "{error}");
+        let result = driver.request_config(DriverConfig::new(48_000, 512, 2));
+        assert!(
+            matches!(result, ConfigResult::Error(DriverError::NotAvailable { .. })),
+            "{result:?}"
+        );
     }
 }
 
