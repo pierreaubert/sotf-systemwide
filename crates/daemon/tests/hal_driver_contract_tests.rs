@@ -730,14 +730,18 @@ fn swift_loopback_ring_uses_c11_atomic_cursors() {
 fn swift_maintenance_uses_mapping_generation_handoff_for_active_clients() {
     let source = read_repo_file("sotf-systemwide/swift/driver-hal/Sources/SotFHALDriver.swift");
     let state = function_body(&source, "final class DriverState");
-    let handoff = function_body(&source, "func handoffStaleSharedAudioMappingIfNeeded");
+    let handoff = function_body(&source, "func maintainSharedAudioMapping");
     let io_body = function_body(&source, "private func driverDoIOOperation");
-    let initialize = function_body(&source, "func initializeSharedAudio");
+    let initialize = function_body(
+        &source[source
+            .find("func initializeSharedAudio")
+            .expect("missing func initializeSharedAudio")..],
+        ") -> Bool",
+    );
 
     assert!(
         state.contains("private let sharedAudioSlots = [SharedAudioBuffer(), SharedAudioBuffer()]")
-            && handoff.contains("publishSlot: replacementSlot")
-            && initialize.contains("sotf_atomic_store_u32(&activeSharedAudioSlot")
+            && handoff.contains("sotf_atomic_store_u32(&activeSharedAudioSlot, replacementSlot)")
             && initialize.contains("volumeLock.lock()")
             && initialize.contains("initialVolumeScalar: _volumeScalar")
             && handoff.contains("sotf_cipher_try_write(&sharedAudioSlot0Readers)")
@@ -763,7 +767,7 @@ fn swift_maintenance_uses_mapping_generation_handoff_for_active_clients() {
     assert!(restart_test.contains("state.ioClientCount == 0"));
     assert!(
         restart_test
-            .matches("handoffStaleSharedAudioMappingIfNeeded")
+            .matches("maintainSharedAudioMapping")
             .count()
             >= 2
     );

@@ -923,15 +923,11 @@ pub(super) fn wait_for_playback_observation(
 
 impl SystemwideController {
     pub(super) fn requires_playback_callback(driver_status: &driver_common::DriverStatus) -> bool {
-        if !driver_status.platform_supported || driver_status.driver_name == "Systemwide Lab Driver"
-        {
-            return false;
-        }
         #[cfg(test)]
         if driver_status.driver_name == "Fake HAL" {
             return false;
         }
-        true
+        driver_status.platform_supported && driver_status.driver_name != "Systemwide Lab Driver"
     }
 
     /// Whether a recorded pipeline recovery may be healed without a restart.
@@ -1482,24 +1478,25 @@ impl SystemwideController {
                                 && status.driver_ready
                                 && !driver.has_pending_config_request()
                         };
-                        if driver_ready && *daemon.running.lock() {
-                            if let Some(_mutation) = daemon.pipeline_mutation.try_lock() {
-                                let still_latched = {
-                                    let state = daemon.system_state.lock();
-                                    state.playback_wanted && state.pipeline_recovery().is_some()
-                                };
-                                if still_latched {
-                                    log::info!(
-                                        "Periodic OS audit: retrying latched pipeline recovery (backoff={:?})",
-                                        recovery_backoff
-                                    );
-                                    daemon.system_state.lock().clear_pipeline_recovery();
-                                    last_recovery_retry = Instant::now();
-                                    recovery_backoff =
-                                        (recovery_backoff * 2).min(Duration::from_secs(15));
-                                    drop(_mutation);
-                                    startup_retry = Some(daemon.spawn_initial_driver_playback());
-                                }
+                        if driver_ready
+                            && *daemon.running.lock()
+                            && let Some(_mutation) = daemon.pipeline_mutation.try_lock()
+                        {
+                            let still_latched = {
+                                let state = daemon.system_state.lock();
+                                state.playback_wanted && state.pipeline_recovery().is_some()
+                            };
+                            if still_latched {
+                                log::info!(
+                                    "Periodic OS audit: retrying latched pipeline recovery (backoff={:?})",
+                                    recovery_backoff
+                                );
+                                daemon.system_state.lock().clear_pipeline_recovery();
+                                last_recovery_retry = Instant::now();
+                                recovery_backoff =
+                                    (recovery_backoff * 2).min(Duration::from_secs(15));
+                                drop(_mutation);
+                                startup_retry = Some(daemon.spawn_initial_driver_playback());
                             }
                         }
                     } else {

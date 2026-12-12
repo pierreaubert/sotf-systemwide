@@ -5352,7 +5352,9 @@ mod command_roundtrip_tests {
     #[test]
     fn snapshot_response_ok_with_payload() {
         let resp = Response::ok(serde_json::json!({"x": 1, "name": "test"}));
-        insta::assert_json_snapshot!(resp);
+        insta::with_settings!({ sort_maps => true }, {
+            insta::assert_json_snapshot!(resp);
+        });
     }
 
     #[test]
@@ -5391,7 +5393,9 @@ mod command_roundtrip_tests {
         let mut data = resp.data.expect("status data");
         data["encryption"]["enabled"] = serde_json::json!(false);
         data["encryption"]["fingerprint"] = serde_json::json!("0000000000000000");
-        insta::assert_json_snapshot!(data);
+        insta::with_settings!({ sort_maps => true }, {
+            insta::assert_json_snapshot!(data);
+        });
     }
 
     #[test]
@@ -5403,7 +5407,9 @@ mod command_roundtrip_tests {
             { "name": "ADAM Audio D3V", "is_default": false, "channels": 2, "sample_rate": 48000 }
         ]);
         let resp = Response::ok(serde_json::json!({ "devices": devices }));
-        insta::assert_json_snapshot!(resp);
+        insta::with_settings!({ sort_maps => true }, {
+            insta::assert_json_snapshot!(resp);
+        });
     }
 }
 

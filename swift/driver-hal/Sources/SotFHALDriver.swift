@@ -1486,6 +1486,7 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
     switch sel {
     // Class IDs
     case kSelector_BaseClass:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         let baseClassID: UInt32
         switch objectID {
         case kVolumeControlObjectID: baseClassID = kClassID_LevelControl
@@ -1496,6 +1497,7 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         outDataSize.pointee = 4
 
     case kSelector_Class:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         let classID: UInt32
         switch objectID {
         case kPlugInObjectID: classID = kClassID_PlugIn
@@ -1509,6 +1511,7 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         outDataSize.pointee = 4
 
     case kSelector_Owner:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         let owner: AudioObjectID
         switch objectID {
         case kPlugInObjectID: owner = kAudioObjectUnknown
@@ -1522,6 +1525,8 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
 
     // String properties
     case kSelector_Name:
+        let requiredSize = UInt32(MemoryLayout<CFString>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         let name: String
         switch objectID {
         case kDeviceObjectID: name = "SotF Virtual Audio"
@@ -1533,47 +1538,60 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         }
         let cfStr = createCFString(name)
         outData.storeBytes(of: cfStr.toOpaque(), as: UnsafeRawPointer.self)
-        outDataSize.pointee = UInt32(MemoryLayout<CFString>.size)
+        outDataSize.pointee = requiredSize
 
     case kSelector_Manufacturer:
+        let requiredSize = UInt32(MemoryLayout<CFString>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         let cfStr = createCFString("Spinorama")
         outData.storeBytes(of: cfStr.toOpaque(), as: UnsafeRawPointer.self)
-        outDataSize.pointee = UInt32(MemoryLayout<CFString>.size)
+        outDataSize.pointee = requiredSize
 
     case kSelector_DeviceUID:
+        let requiredSize = UInt32(MemoryLayout<CFString>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         let cfStr = createCFString("SotFVirtualAudioDevice_UID")
         outData.storeBytes(of: cfStr.toOpaque(), as: UnsafeRawPointer.self)
-        outDataSize.pointee = UInt32(MemoryLayout<CFString>.size)
+        outDataSize.pointee = requiredSize
 
     case kSelector_ModelUID:
+        let requiredSize = UInt32(MemoryLayout<CFString>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         let cfStr = createCFString("SotFVirtualAudioDevice_ModelUID")
         outData.storeBytes(of: cfStr.toOpaque(), as: UnsafeRawPointer.self)
-        outDataSize.pointee = UInt32(MemoryLayout<CFString>.size)
+        outDataSize.pointee = requiredSize
 
     case kSelector_Creator, kSelector_BundleID:
+        let requiredSize = UInt32(MemoryLayout<CFString>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         let cfStr = createCFString("org.spinorama.sotf-hal")
         outData.storeBytes(of: cfStr.toOpaque(), as: UnsafeRawPointer.self)
-        outDataSize.pointee = UInt32(MemoryLayout<CFString>.size)
+        outDataSize.pointee = requiredSize
 
     case kSelector_ResourceBundle, kSelector_SerialNumber, kSelector_FirmwareVersion, kSelector_ConfigApp:
+        let requiredSize = UInt32(MemoryLayout<CFString>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         let cfStr = createCFString("")
         outData.storeBytes(of: cfStr.toOpaque(), as: UnsafeRawPointer.self)
-        outDataSize.pointee = UInt32(MemoryLayout<CFString>.size)
+        outDataSize.pointee = requiredSize
 
     // Plugin properties
     case kSelector_DeviceList:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: kDeviceObjectID, as: AudioObjectID.self)
         outDataSize.pointee = 4
         halLog("Returning device list: [\(kDeviceObjectID)]")
 
     case kSelector_ListenerAdded, kSelector_ListenerRemoved:
+        let requiredSize = UInt32(MemoryLayout<AudioObjectPropertyAddress>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         let listenerAddress = AudioObjectPropertyAddress(
             mSelector: kAudioObjectPropertySelectorWildcard,
             mScope: kAudioObjectPropertyScopeWildcard,
             mElement: kAudioObjectPropertyElementWildcard
         )
         outData.storeBytes(of: listenerAddress, as: AudioObjectPropertyAddress.self)
-        outDataSize.pointee = UInt32(MemoryLayout<AudioObjectPropertyAddress>.size)
+        outDataSize.pointee = requiredSize
 
     // Owned objects
     case kSelector_OwnedObjects:
@@ -1582,39 +1600,48 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
             scope: scope,
             qualifierClass: qualifierClassID(size: qualifierDataSize, data: qualifierData)
         )
+        let maxCount = Int(inDataSize) / MemoryLayout<AudioObjectID>.stride
+        let countToWrite = min(owned.count, maxCount)
         let ids = outData.assumingMemoryBound(to: AudioObjectID.self)
-        for (index, ownedID) in owned.enumerated() {
-            ids[index] = ownedID
+        for index in 0..<countToWrite {
+            ids[index] = owned[index]
         }
-        outDataSize.pointee = UInt32(MemoryLayout<AudioObjectID>.size * owned.count)
+        outDataSize.pointee = UInt32(MemoryLayout<AudioObjectID>.size * countToWrite)
 
     // Device properties
     case kSelector_TransportType:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: kTransport_Virtual, as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_RelatedDevices:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: kDeviceObjectID, as: AudioObjectID.self)
         outDataSize.pointee = 4
 
     case kSelector_ClockDomain:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: UInt32(0), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_ClockAlgorithm:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         // kAudioDeviceClockAlgorithmSimpleIIR = 1
         outData.storeBytes(of: UInt32(1), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_DeviceIsAlive, kSelector_ClockIsStable:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: UInt32(1), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_DeviceIsRunning:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: state.isRunning ? UInt32(1) : UInt32(0), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_CanBeDefault, kSelector_CanBeSystemDefault:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         // In production, SotF Virtual Audio is output-only (capture flows
         // exclusively through authenticated shared memory to sotf-daemon).
         #if SOTF_HAL_TESTING
@@ -1626,6 +1653,7 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         outDataSize.pointee = 4
 
     case kSelector_Latency:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         // Return latency based on object
         let latency: UInt32
         switch objectID {
@@ -1640,36 +1668,46 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         outDataSize.pointee = 4
 
     case kSelector_SafetyOffset:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         // Safety offset in frames
         outData.storeBytes(of: UInt32(0), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_IsHidden, kSelector_Identify:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: UInt32(0), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_NominalSampleRate:
+        guard inDataSize >= 8 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: configuration.sampleRate, as: Float64.self)
         outDataSize.pointee = 8
 
     case kSelector_AvailableSampleRates:
+        let maxCount = Int(inDataSize) / MemoryLayout<AudioValueRange>.stride
+        let countToWrite = min(kSupportedSampleRates.count, maxCount)
         let ranges = outData.assumingMemoryBound(to: AudioValueRange.self)
-        for (i, rate) in kSupportedSampleRates.enumerated() {
+        for i in 0..<countToWrite {
+            let rate = kSupportedSampleRates[i]
             ranges[i] = AudioValueRange(mMinimum: rate, mMaximum: rate)
         }
-        outDataSize.pointee = UInt32(MemoryLayout<AudioValueRange>.size * kSupportedSampleRates.count)
+        outDataSize.pointee = UInt32(MemoryLayout<AudioValueRange>.size * countToWrite)
 
     case kSelector_BufferFrameSize:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: configuration.bufferFrames, as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_ZeroTimePeriod:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: kZeroTimeStampPeriod, as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_BufferSizeRange:
+        let requiredSize = UInt32(MemoryLayout<AudioValueRange>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: AudioValueRange(mMinimum: 64, mMaximum: 4096), as: AudioValueRange.self)
-        outDataSize.pointee = UInt32(MemoryLayout<AudioValueRange>.size)
+        outDataSize.pointee = requiredSize
 
     case kSelector_Streams:
         let streams = streamObjects(scope: scope)
@@ -1681,12 +1719,15 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         outDataSize.pointee = requiredSize
 
     case kSelector_PreferredStereo:
+        guard inDataSize >= 8 else { return kAudioHardwareBadPropertySizeError }
         let channels = outData.assumingMemoryBound(to: UInt32.self)
         channels[0] = 1
         channels[1] = 2
         outDataSize.pointee = 8
 
     case kSelector_StreamConfig:
+        let requiredSize = UInt32(MemoryLayout<AudioBufferList>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         // Both directions expose one interleaved buffer with the active geometry.
         var bufferList = AudioBufferList()
         bufferList.mNumberBuffers = 1
@@ -1694,29 +1735,35 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         bufferList.mBuffers.mDataByteSize = 0
         bufferList.mBuffers.mData = nil
         outData.storeBytes(of: bufferList, as: AudioBufferList.self)
-        outDataSize.pointee = UInt32(MemoryLayout<AudioBufferList>.size)
+        outDataSize.pointee = requiredSize
 
     // Stream properties
     case kSelector_StreamIsActive:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: UInt32(1), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_StreamDirection:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         // 0 = output (playback), 1 = input (recording)
         let direction: UInt32 = (objectID == kInputStreamObjectID) ? 1 : 0
         outData.storeBytes(of: direction, as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_TerminalType:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         let terminal: UInt32 = (objectID == kInputStreamObjectID) ? kTerminal_Microphone : kTerminal_Speaker
         outData.storeBytes(of: terminal, as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_StartingChannel:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: UInt32(1), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_VirtualFormat, kSelector_PhysicalFormat:
+        let requiredSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         var asbd = AudioStreamBasicDescription()
         asbd.mSampleRate = configuration.sampleRate
         asbd.mFormatID = kAudioFormatLinearPCM
@@ -1727,11 +1774,14 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         asbd.mChannelsPerFrame = configuration.channelCount
         asbd.mBitsPerChannel = 32
         outData.storeBytes(of: asbd, as: AudioStreamBasicDescription.self)
-        outDataSize.pointee = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        outDataSize.pointee = requiredSize
 
     case kSelector_AvailableVirtualFmts, kSelector_AvailablePhysicalFmts:
+        let maxCount = Int(inDataSize) / MemoryLayout<AudioStreamRangedDescription>.stride
+        let countToWrite = min(kSupportedSampleRates.count, maxCount)
         let formats = outData.assumingMemoryBound(to: AudioStreamRangedDescription.self)
-        for (i, rate) in kSupportedSampleRates.enumerated() {
+        for i in 0..<countToWrite {
+            let rate = kSupportedSampleRates[i]
             var asbd = AudioStreamBasicDescription()
             asbd.mSampleRate = rate
             asbd.mFormatID = kAudioFormatLinearPCM
@@ -1746,32 +1796,38 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
                 mSampleRateRange: AudioValueRange(mMinimum: rate, mMaximum: rate)
             )
         }
-        outDataSize.pointee = UInt32(MemoryLayout<AudioStreamRangedDescription>.size * kSupportedSampleRates.count)
+        outDataSize.pointee = UInt32(MemoryLayout<AudioStreamRangedDescription>.size * countToWrite)
 
     // Volume/mute controls (device-level selectors and control selectors
     // read the same DriverState volume)
     case kSelector_ControlScope:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: kScope_Output, as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_ControlElement:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: UInt32(0), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_VolumeScalar, kSelector_LevelScalarValue:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: state.outputVolume().scalar, as: Float32.self)
         outDataSize.pointee = 4
 
     case kSelector_VolumeDecibels, kSelector_LevelDecibelValue:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: volumeScalarToDecibels(state.outputVolume().scalar), as: Float32.self)
         outDataSize.pointee = 4
 
     case kSelector_VolumeRangeDecibels, kSelector_LevelDecibelRange:
+        let requiredSize = UInt32(MemoryLayout<AudioValueRange>.size)
+        guard inDataSize >= requiredSize else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(
             of: AudioValueRange(mMinimum: Float64(kVolumeMinDecibels), mMaximum: 0),
             as: AudioValueRange.self
         )
-        outDataSize.pointee = UInt32(MemoryLayout<AudioValueRange>.size)
+        outDataSize.pointee = requiredSize
 
     case kSelector_VolumeScalarToDecibels, kSelector_LevelScalarToDecibels:
         guard inDataSize >= UInt32(MemoryLayout<Float32>.size) else {
@@ -1790,21 +1846,27 @@ private func driverGetPropertyData(_ driver: AudioServerPlugInDriverRef, _ objec
         outDataSize.pointee = 4
 
     case kSelector_Mute, kSelector_BooleanValue:
+        guard inDataSize >= 4 else { return kAudioHardwareBadPropertySizeError }
         outData.storeBytes(of: state.outputVolume().muted ? UInt32(1) : UInt32(0), as: UInt32.self)
         outDataSize.pointee = 4
 
     case kSelector_ControlList:
         if objectID == kDeviceObjectID {
+            let controls: [AudioObjectID] = [kVolumeControlObjectID, kMuteControlObjectID]
+            let maxCount = Int(inDataSize) / MemoryLayout<AudioObjectID>.stride
+            let countToWrite = min(controls.count, maxCount)
             let ids = outData.assumingMemoryBound(to: AudioObjectID.self)
-            ids[0] = kVolumeControlObjectID
-            ids[1] = kMuteControlObjectID
-            outDataSize.pointee = UInt32(MemoryLayout<AudioObjectID>.size * 2)
+            for index in 0..<countToWrite {
+                ids[index] = controls[index]
+            }
+            outDataSize.pointee = UInt32(MemoryLayout<AudioObjectID>.size * countToWrite)
         } else {
             outDataSize.pointee = 0
         }
 
     // Empty lists
     case kSelector_PreferredLayout:
+        guard inDataSize >= 12 else { return kAudioHardwareBadPropertySizeError }
         // Return an AudioChannelLayout describing the current channel count.
         // Header is 12 bytes (tag + bitmap + numDescriptions) and we use a
         // known layout tag so no per-channel descriptions are required.

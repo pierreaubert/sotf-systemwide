@@ -13,7 +13,6 @@ use std::os::unix::net::UnixStream;
 /// Authorization rules:
 /// - Same UID as daemon: allowed
 /// - Root (UID 0): allowed
-/// - _coreaudiod (UID 202 on macOS): allowed for HAL communication
 /// - Others: denied
 #[cfg(unix)]
 pub fn verify_peer_credentials(stream: &UnixStream) -> Result<u32, String> {
@@ -31,13 +30,6 @@ pub fn verify_peer_credentials(stream: &UnixStream) -> Result<u32, String> {
     // Allow root
     if peer_uid == 0 {
         log::debug!("Allowing root connection");
-        return Ok(peer_uid);
-    }
-
-    // Allow _coreaudiod (UID 202 on macOS) for HAL driver communication
-    #[cfg(target_os = "macos")]
-    if peer_uid == 202 {
-        log::debug!("Allowing _coreaudiod connection");
         return Ok(peer_uid);
     }
 

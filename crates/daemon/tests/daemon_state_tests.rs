@@ -383,7 +383,7 @@ fn standalone_hal_installer_quiesces_running_system_before_replacing_driver() {
         .find("cat > \"$DMG_DIR/install-hal.sh\"")
         .expect("standalone HAL install script should exist");
     let uninstall_start = source
-        .find("cat > \"$DMG_DIR/uninstall-hal.sh\"")
+        .find("/usr/bin/install -m 755 \"$SCRIPT_DIR/uninstall-hal.sh\" \"$DMG_DIR/uninstall-hal.sh\"")
         .expect("standalone HAL uninstall script should exist");
     let install_source = &source[install_start..uninstall_start];
 
@@ -522,20 +522,21 @@ fn configbar_menu_bar_icon_uses_playing_recording_and_idle_pill_convention() {
     let configbar = include_str!("../../../swift/configbar/src/ConfigBar.swift");
 
     assert!(
-        configbar.contains("let issue = !daemonRunning || currentState == .error")
+        configbar.contains("let fault = !daemonRunning")
+            && configbar.contains("|| currentState == .error")
             && configbar.contains("image.isTemplate = true")
             && !configbar.contains("button.contentTintColor"),
         "menu bar should let AppKit tint the template icon for the active appearance"
     );
     assert!(
         configbar.contains("ConfigBarMenuBarPillAppearance.resolve")
-            && configbar.contains("layer.backgroundColor = NSColor.systemGreen.cgColor")
+            && configbar.contains("NSColor.systemGreen.cgColor")
             && configbar.contains("layer.backgroundColor = NSColor.systemOrange.cgColor")
             && configbar.contains("layer.backgroundColor = NSColor.clear.cgColor"),
         "the menu-bar pill should be green for playback, orange for recording, and transparent while idle"
     );
     assert!(
-        configbar.contains("setRecordingDotVisible(currentState == .recording && !issue")
+        configbar.contains("setRecordingDotVisible(currentState == .recording && !fault && !attention")
             && configbar.contains("dot.backgroundColor = NSColor.systemOrange.cgColor"),
         "recording should add an orange dot on top of the streaming status icon"
     );

@@ -101,10 +101,7 @@ fn provision_virtual_sink_dropin() {
     let user_path = config_home.join("pipewire/pipewire.conf.d").join(FILE_NAME);
     let system_path = std::path::Path::new("/usr/share/pipewire/pipewire.conf.d").join(FILE_NAME);
     let etc_path = std::path::Path::new("/etc/pipewire/pipewire.conf.d").join(FILE_NAME);
-    if user_path.symlink_metadata().is_ok()
-        || system_path.exists()
-        || etc_path.exists()
-    {
+    if user_path.symlink_metadata().is_ok() || system_path.exists() || etc_path.exists() {
         return;
     }
     let Some(parent) = user_path.parent() else {
