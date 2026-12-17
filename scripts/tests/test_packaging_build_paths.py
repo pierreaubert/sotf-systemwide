@@ -37,6 +37,8 @@ class PackagingBuildPathTests(unittest.TestCase):
                             DEBUG=str(profile == "debug").lower(),
                             BUILD_HAL="false",
                             DAEMON_BINARY="sotf-daemon",
+                            CTL_BINARY="sotf-ctl",
+                            WORKER_BINARY="sotf-external-plugin-worker",
                             SYSTEMWIDE_BINARY="sotf-systemwide",
                             TEST_TARGET=str(target),
                             TEST_METADATA=json.dumps({"target_directory": str(target)}),
@@ -49,6 +51,7 @@ log_error() { echo "$1" >&2; }
 write_daemon() {
     mkdir -p "$TEST_TARGET/$BUILD_TYPE"
     echo current-daemon > "$TEST_TARGET/$BUILD_TYPE/sotf-daemon"
+    echo current-ctl > "$TEST_TARGET/$BUILD_TYPE/sotf-ctl"
 }
 cargo() {
     case "$1" in

@@ -30,6 +30,12 @@ pub(super) fn acquire_daemon_instance_lock(
 
     let mut lock_paths = Vec::with_capacity(resource_paths.len());
     for resource_path in resource_paths {
+        #[cfg(windows)]
+        if crate::ipc_transport::is_windows_pipe_path(resource_path) {
+            // Named pipes enforce single-owner exclusion in the kernel via
+            // FILE_FLAG_FIRST_PIPE_INSTANCE.
+            continue;
+        }
         let parent = resource_path.parent().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -66,39 +72,53 @@ pub(super) fn acquire_daemon_instance_lock(
 
     let mut files = Vec::with_capacity(lock_paths.len());
     for lock_path in lock_paths {
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).read(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options
-                .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .mode(0o600);
-        }
-
-        let file = options.open(&lock_path).map_err(|error| {
+        #[cfg(windows)]
+        let file = crate::ipc_transport::open_windows_lock_file(&lock_path).map_err(|error| {
             std::io::Error::new(
                 error.kind(),
                 format!(
-                    "failed to open ownership lock {}: {error}",
+                    "failed to open private ownership lock {}: {error}",
                     lock_path.display()
                 ),
             )
         })?;
-        if !file.metadata()?.is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "ownership lock {} is not a regular file",
-                    lock_path.display()
-                ),
-            ));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
+        #[cfg(not(windows))]
+        let file = {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).truncate(false).read(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options
+                    .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .mode(0o600);
+            }
+
+            let file = options.open(&lock_path).map_err(|error| {
+                std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "failed to open ownership lock {}: {error}",
+                        lock_path.display()
+                    ),
+                )
+            })?;
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "ownership lock {} is not a regular file",
+                        lock_path.display()
+                    ),
+                ));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file
+        };
 
         file.try_lock().map_err(|error| {
             std::io::Error::new(

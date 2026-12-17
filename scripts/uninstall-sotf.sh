@@ -119,42 +119,12 @@ fi
 # Full uninstall
 NEED_SUDO=false
 
-log_info "[1/6] Stopping running processes..."
+log_info "[1/6] Unloading LaunchAgents (before stopping processes so KeepAlive cannot respawn)..."
 
-# Stop Systemwide
-if pgrep -x "sotf-systemwide" > /dev/null 2>&1; then
-    killall "sotf-systemwide" 2>/dev/null || true
-    log_success "Systemwide stopped"
-else
-    log_info "Systemwide not running"
-fi
-
-# Stop legacy Toolbar
-if pgrep -x "sotf-toolbar" > /dev/null 2>&1; then
-    killall "sotf-toolbar" 2>/dev/null || true
-    log_success "Legacy Toolbar stopped"
-fi
-
-# Stop legacy ConfigBar
-if pgrep -x "sotf-configbar" > /dev/null 2>&1; then
-    killall "sotf-configbar" 2>/dev/null || true
-    log_success "ConfigBar stopped"
-fi
-
-# Stop daemon
-if pgrep -x "sotf-daemon" > /dev/null 2>&1; then
-    killall "sotf-daemon" 2>/dev/null || true
-    log_success "Daemon stopped"
-else
-    log_info "Daemon not running"
-fi
-
-log_info "[2/6] Unloading LaunchAgents..."
-
-# Boot out the daemon agent from the gui domain first; the plist uses
-# KeepAlive so plain unload may not stop a launchd-managed daemon.
-launchctl bootout "gui/$(id -u)/${DAEMON_BUNDLE_ID}" 2>/dev/null || true
+# Boot out both agents from the gui domain first; org.spinorama.sotf-daemon
+# uses KeepAlive=true, so killing before bootout immediately respawns it.
 launchctl bootout "gui/$(id -u)/${SYSTEMWIDE_BUNDLE_ID}" 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/${DAEMON_BUNDLE_ID}" 2>/dev/null || true
 
 # Unload Systemwide LaunchAgent
 if [ -f "${SYSTEMWIDE_PLIST}" ]; then
@@ -183,6 +153,36 @@ fi
 if [ -f "${LEGACY_CONFIGBAR_PLIST}" ]; then
     launchctl unload "${LEGACY_CONFIGBAR_PLIST}" 2>/dev/null || true
     log_success "Legacy ConfigBar LaunchAgent unloaded"
+fi
+
+log_info "[2/6] Stopping any remaining running processes..."
+
+# Stop Systemwide
+if pgrep -x "sotf-systemwide" > /dev/null 2>&1; then
+    killall "sotf-systemwide" 2>/dev/null || true
+    log_success "Systemwide stopped"
+else
+    log_info "Systemwide not running"
+fi
+
+# Stop legacy Toolbar
+if pgrep -x "sotf-toolbar" > /dev/null 2>&1; then
+    killall "sotf-toolbar" 2>/dev/null || true
+    log_success "Legacy Toolbar stopped"
+fi
+
+# Stop legacy ConfigBar
+if pgrep -x "sotf-configbar" > /dev/null 2>&1; then
+    killall "sotf-configbar" 2>/dev/null || true
+    log_success "ConfigBar stopped"
+fi
+
+# Stop daemon
+if pgrep -x "sotf-daemon" > /dev/null 2>&1; then
+    killall "sotf-daemon" 2>/dev/null || true
+    log_success "Daemon stopped"
+else
+    log_info "Daemon not running"
 fi
 
 log_info "[3/6] Removing LaunchAgent plists..."
@@ -247,13 +247,36 @@ log_info "[5/6] Removing HAL driver..."
 
 /bin/bash "$HAL_UNINSTALLER"
 
-log_info "[6/6] Cleaning up..."
+log_info "[6/6] Cleaning up runtime files, keys, and package receipts..."
 
-# Remove socket
-if [ -e "${SOCKET_PATH}" ]; then
-    rm -f "${SOCKET_PATH}"
-    log_success "Socket file removed"
+# Remove per-user runtime directory and sockets (never following symlinks)
+USER_UID="$(id -u)"
+RUNTIME_DIR="/tmp/sotf-${USER_UID}"
+if [ -d "${RUNTIME_DIR}" ] && [ ! -L "${RUNTIME_DIR}" ]; then
+    rm -rf "${RUNTIME_DIR}"
+    log_success "Removed ${RUNTIME_DIR}"
 fi
+if [ -n "${TMPDIR:-}" ] && [ -S "${TMPDIR%/}/sotf-daemon.sock" ]; then
+    rm -f "${TMPDIR%/}/sotf-daemon.sock"
+    log_success "Removed ${TMPDIR%/}/sotf-daemon.sock"
+fi
+if [ -f "${USER_HOME}/.config/sotf/session.key" ] && [ ! -L "${USER_HOME}/.config/sotf/session.key" ]; then
+    rm -f "${USER_HOME}/.config/sotf/session.key"
+    log_success "Removed daemon session key"
+fi
+
+# Remove legacy socket
+if [ -S "${SOCKET_PATH}" ] && [ ! -L "${SOCKET_PATH}" ]; then
+    rm -f "${SOCKET_PATH}"
+    log_success "Legacy socket file removed"
+fi
+
+# Forget installer receipts so macOS PackageKit reflects clean removal
+for receipt in "${SYSTEMWIDE_BUNDLE_ID}" "${HAL_BUNDLE_ID}" "org.spinorama.sotf.autolaunch"; do
+    if pkgutil --pkg-info "$receipt" >/dev/null 2>&1; then
+        sudo pkgutil --forget "$receipt" >/dev/null 2>&1 || true
+    fi
+done
 
 # Remove logs (unless --keep-logs)
 if [ "$KEEP_LOGS" = false ]; then

@@ -601,6 +601,9 @@ fn save_profiles_to_path(path: &Path, persisted: &PersistedOutputProfiles) -> st
         let mut file = options.open(&temp_path)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
+        // Close the file handle before rename: Windows refuses renaming an
+        // open handle over an existing destination (ERROR_SHARING_VIOLATION).
+        drop(file);
         std::fs::rename(&temp_path, path)?;
         Ok(())
     })();

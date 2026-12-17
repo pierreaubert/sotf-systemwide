@@ -321,11 +321,12 @@ class UnreachableTests(unittest.TestCase):
 
 
 class PackagingTests(unittest.TestCase):
-    def test_postinstall_stages_the_smoke_script(self) -> None:
+    def test_postinstall_uses_native_sotf_ctl_smoke_without_python(self) -> None:
         build = (ROOT / "scripts" / "build-systemwide.sh").read_text()
-        self.assertIn("daemon_smoke.py", build)
-        self.assertIn('"$pkg_scripts/daemon_smoke.py"', build)
-        self.assertIn('"$SCRIPT_DIR/daemon_smoke.py"', build)
+        self.assertIn('CTL_BIN="/Applications/sotf-systemwide.app/Contents/Helpers/sotf-ctl"', build)
+        self.assertIn('"$CTL_BIN" smoke "$DAEMON_SOCKET"', build)
+        self.assertNotIn('/usr/bin/python3 "$SCRIPT_DIR/daemon_smoke.py"', build)
+        self.assertIn('<os-version min="15.0"/>', build)
 
     def test_hal_component_installs_before_the_app(self) -> None:
         # Install order is the outline order: the HAL payload must land and

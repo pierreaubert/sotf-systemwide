@@ -2,13 +2,15 @@
 members = [
     "crates/daemon",
     "crates/callback-metrics",
+    "crates/sotf-ctl",
+    "crates/sotf-tray",
 ]
 resolver = "3"
 
 [workspace.package]
-version = "0.7.20"
+version = "0.7.21"
 edition = "2024"
-rust-version = "1.99.0"
+rust-version = "1.100.0"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/pierreaubert/all_of_sotf"
 keywords = ["audio", "dsp", "eq"]
@@ -41,6 +43,12 @@ cpal = "0.18.2"
 # macOS framework bindings
 objc2-core-audio = { version = "0.3", default-features = false }
 objc2-core-foundation = { version = "0.3", default-features = false }
+
+# GPUI framework (matching ../sotf/Cargo.toml)
+gpui = { package = "sotf-gpui-toolkit-gpui", version = "0.2.3", git = "https://github.com/pierreaubert/sotf-3rdparties" }
+gpui_macos = { package = "sotf-gpui-toolkit-gpui-macos", version = "0.1.2", features = ["font-kit", "runtime_shaders"], git = "https://github.com/pierreaubert/sotf-3rdparties" }
+gpui_linux = { package = "sotf-gpui-toolkit-gpui-linux", version = "0.1.0", git = "https://github.com/pierreaubert/sotf-3rdparties" }
+gpui_windows = { package = "sotf-gpui-toolkit-gpui-windows", version = "0.1.2", git = "https://github.com/pierreaubert/sotf-3rdparties" }
 
 # SOTF crates live in the sibling `sotf` and `sotf-daw` checkouts
 # (all_of_sotf layout). A standalone clone of this repo needs both next to it.

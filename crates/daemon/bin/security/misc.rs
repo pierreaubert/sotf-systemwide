@@ -82,6 +82,12 @@ pub(crate) fn validate_user_load_path(path: &Path) -> std::io::Result<PathBuf> {
         }
     }
 
+    #[cfg(windows)]
+    {
+        crate::ipc_transport::verify_windows_owned_regular_file(path)?;
+        crate::ipc_transport::verify_windows_owned_regular_file(&canonical_path)?;
+    }
+
     Ok(canonical_path)
 }
 
@@ -92,12 +98,18 @@ pub(super) fn non_empty_path(value: Option<OsString>) -> Option<PathBuf> {
 }
 
 #[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
-pub(super) fn secure_socket_path_from_env(
+fn is_shared_tmp_dir(path: &Path) -> bool {
+    matches!(path.to_str(), Some("/tmp" | "/tmp/" | "/private/tmp" | "/private/tmp/"))
+}
+
+#[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
+pub(super) fn secure_socket_path_from_env_for_platform(
     socket_override: Option<OsString>,
     runtime_dir: Option<OsString>,
     tmpdir: Option<OsString>,
     xdg_runtime_dir: Option<OsString>,
     uid: u32,
+    prefer_xdg_over_tmpdir: bool,
 ) -> PathBuf {
     if let Some(path) = non_empty_path(socket_override) {
         return path;
@@ -107,18 +119,53 @@ pub(super) fn secure_socket_path_from_env(
         return path.join("daemon.sock");
     }
 
-    // Try macOS per-user temp directory first
-    if let Some(tmpdir) = non_empty_path(tmpdir) {
-        return tmpdir.join("sotf-daemon.sock");
-    }
-
-    // Try Linux XDG runtime directory
-    if let Some(xdg) = non_empty_path(xdg_runtime_dir) {
-        return xdg.join("sotf-daemon.sock");
+    if prefer_xdg_over_tmpdir {
+        // Linux: $XDG_RUNTIME_DIR (/run/user/<uid>) is per-user 0700 and must
+        // take precedence over $TMPDIR, which is frequently `/tmp`.
+        if let Some(xdg) = non_empty_path(xdg_runtime_dir)
+            && !is_shared_tmp_dir(&xdg)
+        {
+            return xdg.join("sotf-daemon.sock");
+        }
+        if let Some(tmpdir) = non_empty_path(tmpdir) {
+            return tmpdir.join(format!("sotf-{uid}")).join("daemon.sock");
+        }
+    } else {
+        // macOS: $TMPDIR is per-user (/var/folders/...), unless overridden to
+        // `/tmp` where we must still isolate into a per-UID 0700 subdirectory.
+        if let Some(tmpdir) = non_empty_path(tmpdir) {
+            if is_shared_tmp_dir(&tmpdir) {
+                return tmpdir.join(format!("sotf-{uid}")).join("daemon.sock");
+            }
+            return tmpdir.join("sotf-daemon.sock");
+        }
+        if let Some(xdg) = non_empty_path(xdg_runtime_dir)
+            && !is_shared_tmp_dir(&xdg)
+        {
+            return xdg.join("sotf-daemon.sock");
+        }
     }
 
     // Fallback: use UID in path
     PathBuf::from(format!("/tmp/sotf-{}/daemon.sock", uid))
+}
+
+#[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
+pub(super) fn secure_socket_path_from_env(
+    socket_override: Option<OsString>,
+    runtime_dir: Option<OsString>,
+    tmpdir: Option<OsString>,
+    xdg_runtime_dir: Option<OsString>,
+    uid: u32,
+) -> PathBuf {
+    secure_socket_path_from_env_for_platform(
+        socket_override,
+        runtime_dir,
+        tmpdir,
+        xdg_runtime_dir,
+        uid,
+        !cfg!(target_os = "macos"),
+    )
 }
 
 pub(super) fn daemon_session_key_path_from_env(
@@ -155,6 +202,11 @@ pub(super) fn hal_session_key_path_from_env(
 
 /// Ensure the socket directory exists with secure permissions
 pub fn ensure_secure_socket_dir(socket_path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    if crate::ipc_transport::is_windows_pipe_path(socket_path) {
+        return Ok(());
+    }
+
     let Some(parent) = socket_path.parent() else {
         return Ok(());
     };
@@ -180,14 +232,25 @@ pub fn ensure_secure_socket_dir(socket_path: &Path) -> std::io::Result<()> {
         }
 
         let mode = metadata.permissions().mode();
-        // The explicitly opted-in legacy socket lives directly in the
-        // system sticky directory. `/tmp` is intentionally root-owned and
-        // world-searchable; changing it to 0700 would break unrelated users.
-        // The socket itself is still protected by lstat/bind hardening and
-        // peer-credential authorization.
+        // The explicitly opted-in legacy socket (`/tmp/autoeq_audio.sock`) is
+        // the ONLY path permitted directly inside a world-writable sticky
+        // directory. Reject any other socket directly inside `/tmp` so a
+        // misconfigured $TMPDIR cannot silently drop isolation.
         let is_shared_sticky_dir = metadata.uid() == 0 && mode & 0o1000 != 0 && mode & 0o002 != 0;
         if is_shared_sticky_dir {
-            return Ok(());
+            let legacy_allowed = std::env::var_os("SOTF_LEGACY_SOCKET").is_some()
+                && socket_path == Path::new("/tmp/autoeq_audio.sock");
+            if legacy_allowed {
+                return Ok(());
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing to place {} directly in shared sticky directory {}; use a per-user 0700 directory",
+                    socket_path.display(),
+                    parent.display()
+                ),
+            ));
         }
 
         if metadata.uid() != super::get::current_uid() {

@@ -41,23 +41,14 @@ pub fn verify_peer_credentials(stream: &UnixStream) -> Result<u32, String> {
 
 /// Verify that the connecting peer is authorized (Windows).
 ///
-/// Windows has no `SO_PEERCRED` equivalent for loopback TCP. The daemon binds
-/// `127.0.0.1` only, so this check proves locality: peers arriving on a
-/// loopback address map to the daemon UID class and anything else is denied.
-/// Locality is necessary but not sufficient — any local user can dial
-/// loopback — so the accept loop additionally requires the per-bind auth
-/// credential (see `ipc_transport::authenticate_client`) before dispatching
-/// commands. Returns the daemon UID analogue (`0`, the Owner class) on
-/// success so `classify_peer` keeps working unchanged.
+/// The daemon listens on a `PrivateAcl`-protected Named Pipe created with
+/// `O:<sid>D:P(A;OICI;FA;;;<sid>)` and `PIPE_REJECT_REMOTE_CLIENTS`, so the
+/// Windows kernel rejects every foreign user and every remote client before
+/// `ConnectNamedPipe` completes. As defense-in-depth, verify that the pipe
+/// handle's owner SID still matches our account before returning the Owner UID.
 #[cfg(windows)]
-pub fn verify_peer_credentials(stream: &std::net::TcpStream) -> Result<u32, String> {
-    let peer = stream
-        .peer_addr()
-        .map_err(|error| format!("failed to read Windows IPC peer address: {error}"))?;
-    if !crate::ipc_transport::is_loopback_addr(&peer) {
-        return Err(format!(
-            "Unauthorized connection: non-loopback peer {peer} (Windows IPC is loopback-only)"
-        ));
-    }
+pub fn verify_peer_credentials(stream: &crate::ipc_transport::IpcStream) -> Result<u32, String> {
+    crate::ipc_transport::verify_windows_pipe_peer(stream)
+        .map_err(|error| format!("Unauthorized Windows IPC pipe peer: {error}"))?;
     Ok(get_current_uid())
 }

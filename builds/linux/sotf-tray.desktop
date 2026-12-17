@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SotF Systemwide Tray
+GenericName=System Audio Processor Control
+Comment=System tray and configuration UI for the SotF Systemwide audio daemon
+Exec=/usr/bin/sotf-tray
+Icon=audio-card
+Terminal=false
+Categories=AudioVideo;Audio;Settings;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

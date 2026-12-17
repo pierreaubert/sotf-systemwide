@@ -7,7 +7,7 @@ use super::get::get_secure_socket_path;
 use super::misc::ensure_secure_socket_dir;
 use super::misc::{
     MAX_USER_AUDIO_FILE_BYTES, daemon_session_key_path_from_env, hal_session_key_path_from_env,
-    secure_socket_path_from_env, validate_user_load_path,
+    secure_socket_path_from_env, secure_socket_path_from_env_for_platform, validate_user_load_path,
 };
 use super::peer_class::classify_peer;
 use super::peer_class::peer_allows_command;
@@ -328,6 +328,74 @@ fn test_socket_path_supports_lab_overrides() {
     let runtime =
         secure_socket_path_from_env(None, Some(OsString::from("/tmp/sotf-lab")), None, None, 42);
     assert_eq!(runtime, PathBuf::from("/tmp/sotf-lab/daemon.sock"));
+}
+
+#[test]
+fn test_linux_prefers_xdg_runtime_dir_over_tmpdir_and_never_uses_shared_tmp_directly() {
+    let linux_with_both = secure_socket_path_from_env_for_platform(
+        None,
+        None,
+        Some(OsString::from("/tmp")),
+        Some(OsString::from("/run/user/1000")),
+        1000,
+        true,
+    );
+    assert_eq!(
+        linux_with_both,
+        PathBuf::from("/run/user/1000/sotf-daemon.sock")
+    );
+
+    let linux_tmpdir_only = secure_socket_path_from_env_for_platform(
+        None,
+        None,
+        Some(OsString::from("/tmp")),
+        None,
+        1000,
+        true,
+    );
+    assert_eq!(
+        linux_tmpdir_only,
+        PathBuf::from("/tmp/sotf-1000/daemon.sock")
+    );
+
+    let macos_shared_tmp = secure_socket_path_from_env_for_platform(
+        None,
+        None,
+        Some(OsString::from("/tmp")),
+        None,
+        501,
+        false,
+    );
+    assert_eq!(macos_shared_tmp, PathBuf::from("/tmp/sotf-501/daemon.sock"));
+
+    let macos_private_tmpdir = secure_socket_path_from_env_for_platform(
+        None,
+        None,
+        Some(OsString::from("/var/folders/aa/bb/T")),
+        None,
+        501,
+        false,
+    );
+    assert_eq!(
+        macos_private_tmpdir,
+        PathBuf::from("/var/folders/aa/bb/T/sotf-daemon.sock")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn test_ensure_secure_socket_dir_rejects_non_legacy_socket_in_shared_tmp() {
+    let previous = std::env::var_os("SOTF_LEGACY_SOCKET");
+    // SAFETY: #[serial] test restores the previous env var before returning.
+    unsafe { std::env::remove_var("SOTF_LEGACY_SOCKET") };
+    let error = ensure_secure_socket_dir(std::path::Path::new("/tmp/sotf-daemon.sock"))
+        .expect_err("non-legacy socket directly in /tmp must be rejected");
+    if let Some(value) = previous {
+        // SAFETY: same #[serial] guard.
+        unsafe { std::env::set_var("SOTF_LEGACY_SOCKET", value) };
+    }
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[test]

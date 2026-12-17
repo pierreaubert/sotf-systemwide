@@ -8,10 +8,10 @@ dyld_fallback_library_path := '/Applications/Xcode.app/Contents/Framework'
 prod-hal:
 	{{cargo}} build --release -p driver-hal
 
-# Build the sotf-daemon binary (macOS with HAL support)
+# Build the sotf-daemon + sotf-ctl binaries (macOS with HAL support)
 [group('build-macos')]
 prod-daemon:
-	{{cargo}} build --release -p sotf-daemon --features hal
+	{{cargo}} build --release -p sotf-daemon --features hal -p sotf-ctl
 
 # Build the SotF Systemwide Swift app
 [group('build-macos')]
@@ -62,6 +62,11 @@ prod-hal-driver:
 		"$HAL_SWIFT_DIR/Sources/RealtimeChaChaPoly.swift" \
 		"$HAL_SWIFT_DIR/Sources/SotFHALDriver.swift"
 	cp "$HAL_SWIFT_DIR/Info.plist" "$BUILD_DIR/Contents/Info.plist"
+	VERSION="$(awk -F'"' '/^\[workspace\.package\]/{in_ws=1} in_ws && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+	if [ -n "$VERSION" ]; then
+		/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$BUILD_DIR/Contents/Info.plist"
+		/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$BUILD_DIR/Contents/Info.plist"
+	fi
 	cp "../sotf-daw/crates/driver-hal/shared_memory_layout.json" \
 		"$BUILD_DIR/Contents/Resources/shared_memory_layout.json"
 	chmod 755 "$BUILD_DIR/Contents/MacOS/SotFHAL"
@@ -187,7 +192,7 @@ prod-macos-daemon: prod-daemon prod-systemwide prod-hal-driver
 
 [group('dist')]
 dist-daemon:
-	{{cargo}} build --profile dist -p sotf-daemon --features hal
+	{{cargo}} build --profile dist -p sotf-daemon --features hal -p sotf-ctl
 
 [group('dist')]
 dist-systemwide:
@@ -231,6 +236,11 @@ dist-hal-driver:
 		"$HAL_SWIFT_DIR/Sources/RealtimeChaChaPoly.swift" \
 		"$HAL_SWIFT_DIR/Sources/SotFHALDriver.swift"
 	cp "$HAL_SWIFT_DIR/Info.plist" "$BUILD_DIR/Contents/Info.plist"
+	VERSION="$(awk -F'"' '/^\[workspace\.package\]/{in_ws=1} in_ws && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+	if [ -n "$VERSION" ]; then
+		/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$BUILD_DIR/Contents/Info.plist"
+		/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $VERSION" "$BUILD_DIR/Contents/Info.plist"
+	fi
 	cp "../sotf-daw/crates/driver-hal/shared_memory_layout.json" \
 		"$BUILD_DIR/Contents/Resources/shared_memory_layout.json"
 	chmod 755 "$BUILD_DIR/Contents/MacOS/SotFHAL"

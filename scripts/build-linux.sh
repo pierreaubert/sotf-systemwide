@@ -30,9 +30,13 @@ set -euo pipefail
 # BINARY_NAME must match the [[bin]] name in crates/daemon/Cargo.toml.
 APP_NAME="sotf-systemwide"
 BINARY_NAME="sotf-daemon"
+CTL_BINARY_NAME="sotf-ctl"
+TRAY_BINARY_NAME="sotf-tray"
+WORKER_BINARY_NAME="sotf-external-plugin-worker"
 PACKAGE_NAME="sotf-daemon"
 SERVICE_NAME="sotf-daemon.service"
 SINK_CONF_NAME="10-sotf-virtual-sink.conf"
+TRAY_DESKTOP_NAME="sotf-tray.desktop"
 DESKTOP_NAME="org.spinorama.sotf-daemon"
 
 # Paths
@@ -228,6 +232,18 @@ install_linuxdeploy() {
         exit 1
     fi
 
+    # Optional/enforced SHA-256 verification for downloaded linuxdeploy binary.
+    if [ -n "${LINUXDEPLOY_SHA256:-}" ]; then
+        local actual_sha
+        actual_sha=$(sha256sum "$tool_path" | awk '{print $1}')
+        if [ "$actual_sha" != "$LINUXDEPLOY_SHA256" ]; then
+            log_error "linuxdeploy SHA-256 mismatch: expected $LINUXDEPLOY_SHA256, got $actual_sha"
+            rm -f "$tool_path"
+            exit 1
+        fi
+        log_success "Verified linuxdeploy SHA-256 ($actual_sha)"
+    fi
+
     # Verify the download by running it: a truncated AppImage fails here
     # instead of later at package time.
     local plugins
@@ -315,15 +331,32 @@ build_binary() {
     # target.'cfg(target_os = "macos")' in crates/daemon/Cargo.toml). On Linux
     # the daemon captures through the cpal-backed driver with NullDriver as
     # the status-only fallback.
-    log_info "Building native Linux binary..."
-    cargo build --profile dist --package "$PACKAGE_NAME"
+    log_info "Building native Linux daemon, CLI, and tray binaries..."
+    cargo build --profile dist --package "$PACKAGE_NAME" --package sotf-ctl --package sotf-tray
 
     if [ ! -f "$BUILD_DIR/$BINARY_NAME" ]; then
         log_error "Binary not found at $BUILD_DIR/$BINARY_NAME"
         exit 1
     fi
+    if [ ! -f "$BUILD_DIR/$CTL_BINARY_NAME" ]; then
+        log_error "CLI binary not found at $BUILD_DIR/$CTL_BINARY_NAME"
+        exit 1
+    fi
+    if [ ! -f "$BUILD_DIR/$TRAY_BINARY_NAME" ]; then
+        log_error "Tray binary not found at $BUILD_DIR/$TRAY_BINARY_NAME"
+        exit 1
+    fi
 
-    log_success "Daemon binary built successfully"
+    # Build the isolated external-plugin worker into the same target directory.
+    if [ -f "$PROJECT_ROOT/../sotf-daw/Cargo.toml" ]; then
+        log_info "Building external plugin worker (CLAP + VST3)..."
+        cargo build --manifest-path "$PROJECT_ROOT/../sotf-daw/Cargo.toml" \
+            --profile dist --target-dir "$TARGET_DIR" \
+            -p sotf-host --features external-plugin-clap,external-plugin-vst3 \
+            --bin "$WORKER_BINARY_NAME"
+    fi
+
+    log_success "Daemon and CLI binaries built successfully"
 }
 
 # Create distribution tarball (always built)
@@ -351,9 +384,20 @@ create_tarball() {
     rm -rf "$staging_dir"
     mkdir -p "$staging_dir"
 
-    # Daemon binary
+    # Daemon, CLI, tray UI, and external-plugin worker binaries
     cp "$BUILD_DIR/$BINARY_NAME" "$staging_dir/"
     chmod +x "$staging_dir/$BINARY_NAME"
+    cp "$BUILD_DIR/$CTL_BINARY_NAME" "$staging_dir/"
+    chmod +x "$staging_dir/$CTL_BINARY_NAME"
+    cp "$BUILD_DIR/$TRAY_BINARY_NAME" "$staging_dir/"
+    chmod +x "$staging_dir/$TRAY_BINARY_NAME"
+    if [ -f "$BUILD_DIR/$WORKER_BINARY_NAME" ]; then
+        cp "$BUILD_DIR/$WORKER_BINARY_NAME" "$staging_dir/"
+        chmod +x "$staging_dir/$WORKER_BINARY_NAME"
+    fi
+    if [ -f "$ASSETS_DIR/$TRAY_DESKTOP_NAME" ]; then
+        cp "$ASSETS_DIR/$TRAY_DESKTOP_NAME" "$staging_dir/"
+    fi
 
     # systemd user unit
     if [ ! -f "$ASSETS_DIR/$SERVICE_NAME" ]; then
@@ -389,7 +433,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ "$1" = "--uninstall" ]; then
     systemctl --user disable --now sotf-daemon.service 2>/dev/null || true
     rm -f "$UNIT_DIR/sotf-daemon.service"
-    rm -f "$BIN_DIR/sotf-daemon"
+    rm -f "$BIN_DIR/sotf-daemon" "$BIN_DIR/sotf-ctl" "$BIN_DIR/sotf-tray" "$BIN_DIR/sotf-external-plugin-worker"
+    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sotf-tray.desktop"
     # Remove the virtual-sink drop-in only if it is still exactly the
     # file we shipped; a user-edited copy is theirs to keep/delete.
     if [ -f "$PW_CONF_DIR/$SINK_CONF" ] && cmp -s "$PW_CONF_DIR/$SINK_CONF" "$SCRIPT_DIR/$SINK_CONF"; then
@@ -405,6 +450,23 @@ mkdir -p "$BIN_DIR" "$UNIT_DIR" "$PW_CONF_DIR"
 
 cp "$SCRIPT_DIR/sotf-daemon" "$BIN_DIR/sotf-daemon"
 chmod +x "$BIN_DIR/sotf-daemon"
+if [ -f "$SCRIPT_DIR/sotf-ctl" ]; then
+    cp "$SCRIPT_DIR/sotf-ctl" "$BIN_DIR/sotf-ctl"
+    chmod +x "$BIN_DIR/sotf-ctl"
+fi
+if [ -f "$SCRIPT_DIR/sotf-tray" ]; then
+    cp "$SCRIPT_DIR/sotf-tray" "$BIN_DIR/sotf-tray"
+    chmod +x "$BIN_DIR/sotf-tray"
+fi
+if [ -f "$SCRIPT_DIR/sotf-tray.desktop" ]; then
+    AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+    mkdir -p "$AUTOSTART_DIR"
+    sed "s|^Exec=.*|Exec=$BIN_DIR/sotf-tray|" "$SCRIPT_DIR/sotf-tray.desktop" > "$AUTOSTART_DIR/sotf-tray.desktop"
+fi
+if [ -f "$SCRIPT_DIR/sotf-external-plugin-worker" ]; then
+    cp "$SCRIPT_DIR/sotf-external-plugin-worker" "$BIN_DIR/sotf-external-plugin-worker"
+    chmod +x "$BIN_DIR/sotf-external-plugin-worker"
+fi
 cp "$SCRIPT_DIR/sotf-daemon.service" "$UNIT_DIR/sotf-daemon.service"
 cp "$SCRIPT_DIR/$SINK_CONF" "$PW_CONF_DIR/$SINK_CONF"
 
@@ -537,9 +599,17 @@ create_appimage() {
         deploy_args+=(--icon-file "$icon_file")
     fi
 
-    # Stage notices before the single linuxdeploy pass so they land in the
-    # final image. (--executable populates the AppDir on this same pass.)
-    mkdir -p "$appdir/usr/share/doc/sotf"
+    # Stage notices and helper binaries before the single linuxdeploy pass so
+    # they land in the final image. (--executable populates the AppDir.)
+    mkdir -p "$appdir/usr/bin" "$appdir/usr/share/doc/sotf"
+    cp "$BUILD_DIR/$CTL_BINARY_NAME" "$appdir/usr/bin/$CTL_BINARY_NAME"
+    chmod +x "$appdir/usr/bin/$CTL_BINARY_NAME"
+    cp "$BUILD_DIR/$TRAY_BINARY_NAME" "$appdir/usr/bin/$TRAY_BINARY_NAME"
+    chmod +x "$appdir/usr/bin/$TRAY_BINARY_NAME"
+    if [ -f "$BUILD_DIR/$WORKER_BINARY_NAME" ]; then
+        cp "$BUILD_DIR/$WORKER_BINARY_NAME" "$appdir/usr/bin/$WORKER_BINARY_NAME"
+        chmod +x "$appdir/usr/bin/$WORKER_BINARY_NAME"
+    fi
     stage_linux_notices "$appdir/usr/share/doc/sotf"
 
     run_linuxdeploy "${deploy_args[@]}"
@@ -580,11 +650,27 @@ create_deb() {
     mkdir -p "$deb_dir/usr/bin"
     mkdir -p "$deb_dir/usr/lib/systemd/user"
     mkdir -p "$deb_dir/usr/share/pipewire/pipewire.conf.d"
+    mkdir -p "$deb_dir/usr/share/applications"
+    mkdir -p "$deb_dir/etc/xdg/autostart"
     mkdir -p "$deb_dir/usr/share/doc/sotf-systemwide"
 
-    # Daemon binary
+    # Daemon, CLI, tray UI, and external-plugin worker binaries
     cp "$BUILD_DIR/$BINARY_NAME" "$deb_dir/usr/bin/sotf-daemon"
     chmod 755 "$deb_dir/usr/bin/sotf-daemon"
+    cp "$BUILD_DIR/$CTL_BINARY_NAME" "$deb_dir/usr/bin/sotf-ctl"
+    chmod 755 "$deb_dir/usr/bin/sotf-ctl"
+    cp "$BUILD_DIR/$TRAY_BINARY_NAME" "$deb_dir/usr/bin/sotf-tray"
+    chmod 755 "$deb_dir/usr/bin/sotf-tray"
+    if [ -f "$BUILD_DIR/$WORKER_BINARY_NAME" ]; then
+        cp "$BUILD_DIR/$WORKER_BINARY_NAME" "$deb_dir/usr/bin/$WORKER_BINARY_NAME"
+        chmod 755 "$deb_dir/usr/bin/$WORKER_BINARY_NAME"
+    fi
+    if [ -f "$ASSETS_DIR/$TRAY_DESKTOP_NAME" ]; then
+        cp "$ASSETS_DIR/$TRAY_DESKTOP_NAME" "$deb_dir/usr/share/applications/$TRAY_DESKTOP_NAME"
+        cp "$ASSETS_DIR/$TRAY_DESKTOP_NAME" "$deb_dir/etc/xdg/autostart/$TRAY_DESKTOP_NAME"
+        chmod 644 "$deb_dir/usr/share/applications/$TRAY_DESKTOP_NAME" \
+            "$deb_dir/etc/xdg/autostart/$TRAY_DESKTOP_NAME"
+    fi
 
     # systemd user unit (.deb installs sotf-daemon to /usr/bin, not ~/.local/bin)
     if [ ! -f "$ASSETS_DIR/$SERVICE_NAME" ]; then
@@ -604,8 +690,12 @@ create_deb() {
     cp "$ASSETS_DIR/$SINK_CONF_NAME" "$deb_dir/usr/share/pipewire/pipewire.conf.d/$SINK_CONF_NAME"
     chmod 644 "$deb_dir/usr/share/pipewire/pipewire.conf.d/$SINK_CONF_NAME"
 
-    # Strip debug symbols (lintian: unstripped-binary-or-object)
-    strip "$deb_dir/usr/bin/sotf-daemon" || true
+    # Strip DWARF debug info while keeping symbol names (.symtab) so crash
+    # reports and check-linux-artifact.sh CPUID-dispatched SIMD checks work.
+    strip --strip-debug "$deb_dir/usr/bin/sotf-daemon" "$deb_dir/usr/bin/sotf-ctl" "$deb_dir/usr/bin/sotf-tray" || true
+    if [ -f "$deb_dir/usr/bin/$WORKER_BINARY_NAME" ]; then
+        strip --strip-debug "$deb_dir/usr/bin/$WORKER_BINARY_NAME" || true
+    fi
 
     # Third-party notices
     stage_linux_notices "$deb_dir/usr/share/doc/sotf-systemwide"
@@ -627,7 +717,7 @@ sotf-systemwide (${VERSION}) stable; urgency=medium
 
   * Release ${VERSION}
 
- -- SotF Team <sotf@example.com>  $(date -R)
+ -- Pierre Aubert <pierre@spinorama.org>  $(date -R)
 EOF
     gzip -9 -n "$deb_dir/usr/share/doc/sotf-systemwide/changelog"
 
@@ -643,18 +733,41 @@ Section: sound
 Priority: optional
 Architecture: ${deb_arch}
 Installed-Size: ${installed_size}
-Depends: libasound2t64 | libasound2 (>= 1.0.16), libpipewire-0.3-0
+Depends: libasound2t64 | libasound2 (>= 1.0.16), libpipewire-0.3-0t64 | libpipewire-0.3-0
 Recommends: pipewire | pulseaudio
-Maintainer: SotF Team <sotf@example.com>
+Maintainer: Pierre Aubert <pierre@spinorama.org>
 Homepage: https://github.com/pierreaubert/sotf-systemwide
-Description: System-wide audio processing daemon
+Description: System-wide audio processing daemon and CLI
  SotF Systemwide captures system audio, runs it through the SOTF plugin
- chain, and outputs to physical devices. External GUIs control it over a
- Unix socket with JSON messages.
+ chain, and outputs to physical devices. Control it with sotf-ctl or
+ external GUIs over a per-user Unix socket.
  .
  After installing, enable the user service with:
    systemctl --user enable --now sotf-daemon.service
 EOF
+
+    cat > "$deb_dir/DEBIAN/postinst" << 'DEB_POSTINST'
+#!/bin/sh
+set -e
+if [ "$1" = "configure" ]; then
+    echo "SotF Systemwide installed."
+    echo "Enable the user service:  systemctl --user enable --now sotf-daemon.service"
+    echo "Activate virtual sink:    systemctl --user restart pipewire.service (or log in again)"
+    echo "Inspect/control daemon:   sotf-ctl status"
+fi
+exit 0
+DEB_POSTINST
+    chmod 755 "$deb_dir/DEBIAN/postinst"
+
+    cat > "$deb_dir/DEBIAN/prerm" << 'DEB_PRERM'
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    echo "Stop the per-user service in your session: systemctl --user disable --now sotf-daemon.service"
+fi
+exit 0
+DEB_PRERM
+    chmod 755 "$deb_dir/DEBIAN/prerm"
 
     # Normalize permissions (staging inherits the caller's umask; lintian
     # expects 0755 dirs and 0644 doc files).

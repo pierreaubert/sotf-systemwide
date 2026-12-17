@@ -81,9 +81,11 @@ class InstallerUserFilesTests(unittest.TestCase):
         listener.bind(str(endpoint))
         # The smoke client verifies which endpoint was discovered. No installed
         # launchd job or real audio endpoint participates in this fixture.
-        (scripts / "daemon_smoke.py").write_text(
-            "import sys\nassert sys.argv[1] == " + repr(str(endpoint)) + "\n"
+        ctl_stub = scripts / "sotf-ctl"
+        ctl_stub.write_text(
+            f'#!/bin/bash\n[ "$1" = "smoke" ] && [ "$2" = "{endpoint}" ]\n'
         )
+        ctl_stub.chmod(0o700)
         launcher = scripts / "launchctl"
         launcher.write_text(
             '#!/bin/bash\nif [ "$1" = bootstrap ]; then\n'
@@ -102,6 +104,8 @@ class InstallerUserFilesTests(unittest.TestCase):
                 line = f'USER_HOME="{self.directory}/home"'
             elif line.startswith("AGENT_TEMPLATE_DIR="):
                 line = f'AGENT_TEMPLATE_DIR="{self.templates}"'
+            elif line.startswith("CTL_BIN="):
+                line = f'CTL_BIN="{ctl_stub}"'
             lines.append(line)
         script = "\n".join(lines).replace('/usr/bin/sudo -u "$CONSOLE_USER" -- "$@"', '"$@"')
         script = script.replace("/bin/launchctl", str(launcher))

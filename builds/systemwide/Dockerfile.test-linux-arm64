@@ -1,4 +1,14 @@
-FROM rust:1.95-bookworm
+# Tools-only image for the native Linux ARM64 systemwide test gate.
+#
+# Matches builds/docker/Dockerfile.linux-gnu (Ubuntu 24.04 noble for
+# libpipewire-0.3-dev 1.0.5 + pinned Rust 1.100.1 matching host/MSRV).
+FROM --platform=linux/arm64 rust:1.100.1-bookworm AS toolchain
+
+FROM --platform=linux/arm64 ubuntu:24.04
+COPY --from=toolchain /usr/local/cargo /usr/local/cargo
+COPY --from=toolchain /usr/local/rustup /usr/local/rustup
+ENV CARGO_HOME=/usr/local/cargo RUSTUP_HOME=/usr/local/rustup
+ENV PATH="/usr/local/cargo/bin:${PATH}"
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -8,21 +18,29 @@ RUN apt-get update \
         ca-certificates \
         clang \
         cmake \
+        git \
         libasound2-dev \
+        libfontconfig1-dev \
         libpipewire-0.3-dev \
         libspa-0.2-dev \
+        libxkbcommon-x11-dev \
         libclang-dev \
         libsqlite3-dev \
         libssl-dev \
+        mold \
         ninja-build \
         pkg-config \
+        python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Match the pinned Linux ARM64 build image even though rust-toolchain.toml uses
-# the floating "stable" channel. This avoids downloading a second toolchain at
-# container startup and keeps local/CI runs reproducible.
-ENV RUSTUP_TOOLCHAIN=1.95.0
+ENV RUSTUP_TOOLCHAIN=1.100.1
+RUN set -eu; \
+    triple=$(rustc -vV | sed -n 's/^host: //p'); \
+    cd /usr/local/rustup/toolchains; \
+    real=$(ls -d *-"$triple" | grep -v '^stable-' | sort -V | tail -n 1); \
+    [ -n "$real" ] || { echo "no preinstalled toolchain for $triple"; exit 1; }; \
+    [ -e "stable-$triple" ] || ln -s "$real" "stable-$triple"; \
+    rustup component add clippy; \
+    rustc --version && cargo --version
 
-RUN rustup component add clippy
-
-WORKDIR /project
+WORKDIR /workspace/sotf-systemwide

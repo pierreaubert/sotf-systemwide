@@ -297,13 +297,9 @@ This repo contains only the daemon crate; driver crates live in the sibling
 - [driver-hal README](../sotf-daw/crates/driver-hal/README.md)
 - [daemon/configbar/README_CONFIGURATION.md](crates/daemon/configbar/README_CONFIGURATION.md)
 
-### Recording system audio on macOS
+### Security Note on macOS Loopback Recording
 
-Select **SOTF Virtual Audio** as the playback destination and as the input in your
-recording application. The HAL exposes matching input and output channel counts
-and sample rates. The input loops back the playback mix **before** the daemon's
-plugin chain, EQ, and output volume processing; it does not record the processed
-hardware output. Keep SOTF's hardware output set to a physical device.
-
-After upgrading an older output-only HAL bundle, reinstall the driver and restart
-CoreAudio (or reboot) so recording applications discover the new input stream.
+The public `"SotF Input"` CoreAudio loopback recording stream is disabled in
+production HAL builds (since 0.7.20) so arbitrary local apps cannot record the
+system audio mix without user consent. Keep SOTF's hardware output set to a
+physical device.

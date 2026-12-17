@@ -33,8 +33,8 @@ fn connect_daemon(socket_path: &Path) -> std::os::unix::net::UnixStream {
 }
 
 #[cfg(windows)]
-fn connect_daemon(socket_path: &Path) -> std::net::TcpStream {
-    ipc_transport::connect_windows(socket_path).expect("authenticate fixture connection")
+fn connect_daemon(socket_path: &Path) -> ipc_transport::IpcStream {
+    ipc_transport::connect_windows(socket_path).expect("connect to Windows named pipe")
 }
 
 /// Reap subprocesses created outside `DaemonFixture`, including on assertion panic.
@@ -1057,18 +1057,17 @@ fn paused_play_resumes_and_long_idle_replaces_the_pipeline() {
 #[cfg(windows)]
 #[test]
 #[serial]
-fn silent_authentication_clients_do_not_delay_authenticated_status() {
+fn silent_pipe_clients_do_not_delay_status() {
     let daemon = DaemonFixture::start_with_driver("lab");
-    let port = ipc_transport::read_port_file(&daemon.socket_path).expect("published port");
     let silent: Vec<_> = (0..3)
-        .map(|_| ipc_transport::connect_loopback(port).expect("silent client"))
+        .map(|_| ipc_transport::connect_windows(&daemon.socket_path).expect("silent pipe client"))
         .collect();
     let started = Instant::now();
     let response = daemon.send(r#"{"command":"get_snapshot"}"#);
     assert_eq!(response["success"], true);
     assert!(
         started.elapsed() < Duration::from_secs(2),
-        "authentication serialized acceptance"
+        "silent pipe clients blocked acceptance"
     );
     drop(silent);
     daemon.shutdown();

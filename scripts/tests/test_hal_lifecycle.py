@@ -94,9 +94,11 @@ rm() { fixture_rm "$@"; }
 killall() { fixture_killall "$@"; }
 pgrep() { fixture_pgrep "$@"; }
 launchctl() { fixture_launchctl "$@"; }
+pkgutil() { return 1; }
 ''')
         return subprocess.run(["/bin/bash", str(path), *args], cwd=self.root,
                               env={**os.environ, "BASH_ENV": str(setup), "FIXTURE": str(self.root),
+                                   "TMPDIR": str(self.root / "tmpdir"),
                                    "NATIVE_HAL": self.native or "", **extra},
                               text=True, capture_output=True, timeout=15)
 

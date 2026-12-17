@@ -349,11 +349,11 @@ impl CpalCaptureDriver {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn windows_capture_selection(name: Option<&str>) -> CaptureSelection {
+pub(crate) fn windows_capture_selection(name: Option<&str>) -> CaptureSelection {
     match name.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => CaptureSelection::Device(name.to_owned()),
         None => CaptureSelection::Inactive(format!(
-            "set {CAPTURE_DEVICE_ENV} to the Windows recording endpoint of the virtual cable"
+            "set {CAPTURE_DEVICE_ENV} or select a virtual cable in sotf-tray / sotf-ctl set-capture-device"
         )),
     }
 }

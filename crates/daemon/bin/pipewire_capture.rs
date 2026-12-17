@@ -120,6 +120,7 @@ struct Running {
 }
 
 pub struct PipeWireCaptureDriver {
+    capture_device: Option<String>,
     state: Arc<Mutex<PwCaptureState>>,
     queue: Arc<CaptureQueue>,
     queue_capacity_samples: Arc<AtomicUsize>,
@@ -133,6 +134,7 @@ impl std::fmt::Debug for PipeWireCaptureDriver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let state = self.state.lock();
         f.debug_struct("PipeWireCaptureDriver")
+            .field("capture_device", &self.capture_device)
             .field("installed", &state.installed)
             .field("actual_rate", &state.actual_rate)
             .field("actual_channels", &state.actual_channels)
@@ -142,8 +144,14 @@ impl std::fmt::Debug for PipeWireCaptureDriver {
 }
 
 impl PipeWireCaptureDriver {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new() -> Self {
+        Self::with_capture_device(crate::configured::configured_capture_device())
+    }
+
+    pub fn with_capture_device(capture_device: Option<String>) -> Self {
         Self {
+            capture_device,
             state: Arc::new(Mutex::new(PwCaptureState::default())),
             queue: Arc::new(CaptureQueue::with_capacity_samples(
                 DEFAULT_BUFFER_FRAMES as usize * 2 * 8,
@@ -186,6 +194,58 @@ impl PipeWireCaptureDriver {
             }
         }
     }
+}
+
+/// Build SPA channel position array for 1..=64 channels.
+///
+/// Channels 0..8 follow ALSA's fixed order (FL FR RL RR FC LFE SL SR);
+/// channels 8..64 use distinct `SPA_AUDIO_CHANNEL_AUX0 + offset` ids so
+/// PipeWire never sees duplicate channel positions on >8ch multichannel setups.
+fn build_spa_channel_positions(channels: u32) -> [u32; 64] {
+    let mut position = [0_u32; 64];
+    let count = (channels as usize).min(position.len());
+    for (idx, slot) in position.iter_mut().take(count).enumerate() {
+        *slot = if idx < ALSA_SPA_POSITIONS.len() {
+            ALSA_SPA_POSITIONS[idx]
+        } else {
+            libspa_sys::SPA_AUDIO_CHANNEL_AUX0 + (idx - ALSA_SPA_POSITIONS.len()) as u32
+        };
+    }
+    position
+}
+
+/// Create a transient runtime `sotf-virtual` null sink owned by this daemon's
+/// PipeWire connection when the static drop-in is absent (e.g. AppImage or
+/// before the user restarts PipeWire after `.deb` install).
+fn create_runtime_virtual_sink(
+    core: &pipewire::core::Core,
+    mainloop: &pipewire::main_loop::MainLoop,
+    rate: u32,
+    channels: u32,
+) -> Option<(pipewire::node::Node, u32)> {
+    let props = pipewire::properties::properties! {
+        "factory.name" => "support.null-audio-sink",
+        "node.name" => SOTF_VIRTUAL_SINK_NAME,
+        "node.description" => SOTF_VIRTUAL_SINK_DESCRIPTION,
+        "media.class" => "Audio/Sink",
+        "audio.channels" => channels.to_string(),
+        "audio.rate" => rate.to_string(),
+        "object.linger" => "false",
+    };
+    let node = match core.create_object::<pipewire::node::Node>("adapter", &props) {
+        Ok(node) => node,
+        Err(error) => {
+            log::warn!(
+                "[PipeWireCapture] Could not create dynamic {SOTF_VIRTUAL_SINK_NAME} sink: {error}"
+            );
+            return None;
+        }
+    };
+    let sink_id = resolve_sink_id(core, mainloop, None)?;
+    log::info!(
+        "[PipeWireCapture] Provisioned dynamic runtime '{SOTF_VIRTUAL_SINK_DESCRIPTION}' sink (node {sink_id})"
+    );
+    Some((node, sink_id))
 }
 
 /// Resolve the capture sink: explicit `SOTF_CAPTURE_DEVICE` match by
@@ -286,16 +346,33 @@ fn run_capture_thread(
             }
         })
         .register();
-    let Some(sink_id) = resolve_sink_id(&core, &mainloop, explicit_device.as_deref()) else {
-        return fail(
-            &ready,
-            "no system-audio sink found: the SotF Virtual sink is missing \
-             (installer adds it as a PipeWire drop-in; restart PipeWire \
-             after installing), and no SOTF_CAPTURE_DEVICE sink matches"
-                .to_string(),
-        );
+    let mut _runtime_virtual_sink: Option<pipewire::node::Node> = None;
+    let sink_id = match resolve_sink_id(&core, &mainloop, explicit_device.as_deref()) {
+        Some(id) => id,
+        None if explicit_device.is_none() => {
+            if let Some((node, id)) = create_runtime_virtual_sink(&core, &mainloop, rate, channels)
+            {
+                _runtime_virtual_sink = Some(node);
+                id
+            } else {
+                return fail(
+                    &ready,
+                    "no system-audio sink found: the SotF Virtual sink is missing and could not \
+                     be created dynamically on PipeWire"
+                        .to_string(),
+                );
+            }
+        }
+        None => {
+            return fail(
+                &ready,
+                "no system-audio sink found: requested capture sink was not found on PipeWire"
+                    .to_string(),
+            );
+        }
     };
 
+    let node_latency = format!("{frames}/{rate}");
     let stream = match pipewire::stream::Stream::new(
         &core,
         "sotf-systemwide-capture",
@@ -304,6 +381,7 @@ fn run_capture_thread(
             *pipewire::keys::MEDIA_CATEGORY => "Capture",
             *pipewire::keys::MEDIA_ROLE => "Music",
             *pipewire::keys::NODE_DESCRIPTION => "SotF Systemwide Capture",
+            *pipewire::keys::NODE_LATENCY => node_latency.as_str(),
             *pipewire::keys::STREAM_CAPTURE_SINK => "true",
         },
     ) {
@@ -318,6 +396,7 @@ fn run_capture_thread(
         channels: channels as usize,
     };
     let failed_clone = Arc::clone(&failed);
+    let state_for_param = Arc::clone(&state);
     let listener = stream
         .add_local_listener_with_user_data(data)
         .state_changed(move |_, _, _old, new| {
@@ -327,6 +406,34 @@ fn run_capture_thread(
                     | pipewire::stream::StreamState::Unconnected
             ) {
                 failed_clone.store(true, Ordering::Release);
+            }
+        })
+        .param_changed(move |_, data, id, param| {
+            if id != libspa_sys::SPA_PARAM_Format {
+                return;
+            }
+            let Some(pod) = param else {
+                return;
+            };
+            let mut info = libspa::param::audio::AudioInfoRaw::new();
+            if info.parse(pod).is_ok() {
+                let negotiated_rate = info.rate();
+                let negotiated_channels = info.channels();
+                if negotiated_rate > 0 && negotiated_channels > 0 {
+                    data.channels = negotiated_channels as usize;
+                    let mut st = state_for_param.lock();
+                    if st.actual_rate != negotiated_rate
+                        || st.actual_channels != negotiated_channels
+                    {
+                        log::info!(
+                            "[PipeWireCapture] Negotiated stream format: {}Hz, {}ch",
+                            negotiated_rate,
+                            negotiated_channels
+                        );
+                        st.actual_rate = negotiated_rate;
+                        st.actual_channels = negotiated_channels;
+                    }
+                }
             }
         })
         .process(|stream, data| {
@@ -356,20 +463,12 @@ fn run_capture_thread(
         Err(error) => return fail(&ready, format!("PipeWire stream listener: {error}")),
     };
 
-    let mut position = [0_u32; 64];
-    for (slot, spa_channel) in position
-        .iter_mut()
-        .zip(ALSA_SPA_POSITIONS.iter().cycle())
-        .take(channels as usize)
-    {
-        *slot = *spa_channel;
-    }
+    let position = build_spa_channel_positions(channels);
     let mut audio_info = libspa::param::audio::AudioInfoRaw::new();
     audio_info.set_format(libspa::param::audio::AudioFormat::F32LE);
     audio_info.set_rate(rate);
     audio_info.set_channels(channels);
     audio_info.set_position(position);
-    let _ = frames;
 
     let values: Vec<u8> = match libspa::pod::serialize::PodSerializer::serialize(
         std::io::Cursor::new(Vec::new()),
@@ -441,9 +540,11 @@ impl AudioDriver for PipeWireCaptureDriver {
 
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
         let (quit_tx, quit_rx) = pipewire::channel::channel::<ThreadCommand>();
-        let explicit_device = std::env::var(CAPTURE_DEVICE_ENV)
-            .ok()
-            .filter(|name| !name.trim().is_empty());
+        let explicit_device = self.capture_device.clone().or_else(|| {
+            std::env::var(CAPTURE_DEVICE_ENV)
+                .ok()
+                .filter(|name| !name.trim().is_empty())
+        });
         let thread_state = Arc::clone(&self.state);
         let thread_queue = Arc::clone(&self.queue);
         let thread_capacity = Arc::clone(&self.queue_capacity_samples);

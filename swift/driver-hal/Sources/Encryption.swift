@@ -273,8 +273,15 @@ final class EncryptionKeyManager {
             publishPendingCipher()
         }
     }
+    private struct KeyFileIdentity: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+    }
+
     private var keyPath: String
-    private var lastMtime: Date?
+    private var lastKeyIdentity: KeyFileIdentity?
     private var enabled: Bool = false
 
     /// Shared instance
@@ -328,55 +335,73 @@ final class EncryptionKeyManager {
     }
 
     /// Load the encryption key from file using O_NOFOLLOW + fstat validation
-    /// (no TOCTOU symlink or FIFO following, and verified console-user ownership).
+    /// (no TOCTOU symlink or FIFO following, verified console-user ownership,
+    /// and fail-closed rejection of all-zero keys).
     private func loadKey() {
         let fd = Darwin.open(keyPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else {
             if errno != ENOENT {
-                halLog("Key file open failed at \(keyPath): errno=\(errno)")
+                halLog("Session key open failed: errno=\(errno)")
             } else {
-                halLog("Key file not found at \(keyPath)")
+                halLog("Session key file not found")
             }
             cipher = nil
+            lastKeyIdentity = nil
             return
         }
         defer { Darwin.close(fd) }
 
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0 else {
-            halLog("Key file fstat failed at \(keyPath): errno=\(errno)")
+            halLog("Session key fstat failed: errno=\(errno)")
             cipher = nil
+            lastKeyIdentity = nil
             return
         }
 
         guard (st.st_mode & S_IFMT) == S_IFREG else {
-            halLog("Key file at \(keyPath) is not a regular file; refusing to load")
+            halLog("Session key is not a regular file; refusing to load")
             cipher = nil
+            lastKeyIdentity = nil
             return
         }
 
         let mode = Int(st.st_mode & 0o777)
         guard mode & 0o077 == 0, mode & 0o600 == 0o600 else {
-            halLog("Key file has insecure permissions \(String(mode, radix: 8)) (expected 600); refusing to load")
+            halLog("Session key has insecure permissions \(String(mode, radix: 8)) (expected 600); refusing to load")
             cipher = nil
+            lastKeyIdentity = nil
             return
         }
 
         #if !SOTF_HAL_TESTING
         var consoleUid: uid_t = 0
         var consoleGid: gid_t = 0
-        if SCDynamicStoreCopyConsoleUser(nil, &consoleUid, &consoleGid) != nil {
+        if SCDynamicStoreCopyConsoleUser(nil, &consoleUid, &consoleGid) != nil, consoleUid != 0 {
             guard st.st_uid == consoleUid else {
-                halLog("Key file owner uid=\(st.st_uid) does not match console user uid=\(consoleUid); refusing to load")
+                halLog("Session key owner uid=\(st.st_uid) does not match console user; refusing to load")
                 cipher = nil
+                lastKeyIdentity = nil
+                return
+            }
+        } else {
+            let environment = ProcessInfo.processInfo.environment
+            let hasExplicitOverride =
+                (environment["SOTF_HAL_SESSION_KEY_PATH"].map { !$0.isEmpty } ?? false)
+                || (environment["SOTF_SYSTEMWIDE_RUNTIME_DIR"].map { !$0.isEmpty } ?? false)
+            guard hasExplicitOverride else {
+                halLog("No console user found while validating session key; refusing to load")
+                cipher = nil
+                lastKeyIdentity = nil
                 return
             }
         }
         #endif
 
         guard st.st_size == 32 else {
-            halLog("Invalid key file size: \(st.st_size) bytes (expected 32)")
+            halLog("Invalid session key size: \(st.st_size) bytes (expected 32)")
             cipher = nil
+            lastKeyIdentity = nil
             return
         }
 
@@ -397,24 +422,41 @@ final class EncryptionKeyManager {
             }
             if n < 0 {
                 if errno == EINTR { continue }
-                halLog("Key file read failed at \(keyPath): errno=\(errno)")
+                halLog("Session key read failed: errno=\(errno)")
                 cipher = nil
+                lastKeyIdentity = nil
                 return
             }
             if n == 0 {
-                halLog("Truncated key file at \(keyPath): read \(totalRead) bytes")
+                halLog("Truncated session key: read \(totalRead) bytes")
                 cipher = nil
+                lastKeyIdentity = nil
                 return
             }
             totalRead += n
         }
 
+        // Fail closed on an all-zero key (parity with Rust KeyManager::new).
+        guard keyBytes.contains(where: { $0 != 0 }) else {
+            halLog("Session key is all zeros; refusing to load")
+            cipher = nil
+            lastKeyIdentity = nil
+            return
+        }
+
         cipher = AudioCipher(keyBytes: keyBytes)
-        lastMtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000.0)
-        halLog("Loaded encryption key, fingerprint: \(cipher?.getFingerprintHex() ?? "nil")")
+        lastKeyIdentity = KeyFileIdentity(
+            device: st.st_dev,
+            inode: st.st_ino,
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec
+        )
+        halLog("Loaded session encryption key")
     }
 
-    /// Check if the key file has changed and reload if necessary
+    /// Check if the key file has changed and reload if necessary.
+    /// Compares `(st_dev, st_ino, st_mtimespec)` via `lstat` so rapid atomic
+    /// replacements within the same coarse timestamp tick are always detected.
     func checkAndReload() -> Bool {
         controlLock.lock()
         defer { controlLock.unlock() }
@@ -422,25 +464,29 @@ final class EncryptionKeyManager {
         let currentPath = getSessionKeyPath()
         if currentPath != keyPath {
             keyPath = currentPath
-            lastMtime = nil
+            lastKeyIdentity = nil
             loadKey()
             return true
         }
-        guard FileManager.default.fileExists(atPath: keyPath) else {
+        var st = stat()
+        guard Darwin.lstat(keyPath, &st) == 0 else {
             if cipher != nil {
-                halLog("Key file deleted")
+                halLog("Session key file removed")
                 cipher = nil
+                lastKeyIdentity = nil
                 return true
             }
             return false
         }
-
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: keyPath),
-           let mtime = attrs[.modificationDate] as? Date {
-            if lastMtime == nil || mtime != lastMtime {
-                loadKey()
-                return true
-            }
+        let observed = KeyFileIdentity(
+            device: st.st_dev,
+            inode: st.st_ino,
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec
+        )
+        if lastKeyIdentity != observed {
+            loadKey()
+            return true
         }
 
         return false
@@ -451,7 +497,7 @@ final class EncryptionKeyManager {
         controlLock.lock()
         defer { controlLock.unlock() }
         keyPath = getSessionKeyPath()
-        lastMtime = nil
+        lastKeyIdentity = nil
         loadKey()
     }
 

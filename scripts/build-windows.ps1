@@ -162,7 +162,7 @@ function Test-Prerequisites {
 function Build-Daemon {
     $profileDir = $Configuration.ToLowerInvariant()  # debug | release | dist
 
-    $cargoArgs = @("build", "-p", "sotf-daemon", "--bin", "sotf-daemon", "--target", $Target)
+    $cargoArgs = @("build", "-p", "sotf-daemon", "--bin", "sotf-daemon", "-p", "sotf-ctl", "--bin", "sotf-ctl", "-p", "sotf-tray", "--bin", "sotf-tray", "--target", $Target)
     switch ($Configuration) {
         "Release" { $cargoArgs += "--release" }
         "Dist"    { $cargoArgs += @("--profile", "dist") }
@@ -187,13 +187,12 @@ function Build-Daemon {
 
         if ($StaticCrt) {
             # Setting RUSTFLAGS replaces the rustflags in .cargo/config.toml,
-            # so restate that block's CPU features next to +crt-static.
-            $cpuFeatures = if ($Arch -eq "arm64") {
-                "+neon"
+            # so restate the portable x86-64-v2 / neon baseline next to +crt-static.
+            if ($Arch -eq "arm64") {
+                $env:RUSTFLAGS = "-C target-feature=+crt-static,+neon"
             } else {
-                "+sse,+sse2,+sse3,+ssse3,+sse4.1,+sse4.2,+avx,+avx2"
+                $env:RUSTFLAGS = "-C target-feature=+crt-static -C target-cpu=x86-64-v2"
             }
-            $env:RUSTFLAGS = "-C target-feature=+crt-static,$cpuFeatures"
             Write-Info "RUSTFLAGS: $env:RUSTFLAGS"
         }
 
@@ -228,6 +227,15 @@ function New-Package {
     New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
 
     Copy-Item $ExePath -Destination $stagingDir
+    $exeDir = Split-Path -Parent $ExePath
+    $ctlExe = Join-Path $exeDir "sotf-ctl.exe"
+    if (Test-Path $ctlExe) { Copy-Item $ctlExe -Destination $stagingDir }
+    $trayExe = Join-Path $exeDir "sotf-tray.exe"
+    if (Test-Path $trayExe) { Copy-Item $trayExe -Destination $stagingDir }
+    $workerExe = Join-Path $exeDir "sotf-external-plugin-worker.exe"
+    if (Test-Path $workerExe) { Copy-Item $workerExe -Destination $stagingDir }
+    $launcherExe = Join-Path $exeDir "sotf-windows-sandbox-launcher.exe"
+    if (Test-Path $launcherExe) { Copy-Item $launcherExe -Destination $stagingDir }
     $pdb = [IO.Path]::ChangeExtension($ExePath, "pdb")
     if (Test-Path $pdb) { Copy-Item $pdb -Destination $stagingDir }
 

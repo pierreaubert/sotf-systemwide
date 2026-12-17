@@ -1,3 +1,25 @@
+# 0.1.41
+
+## Cross-platform security, Windows Named Pipes, hot-plug & Linux PipeWire polish
+
+- Replace Windows loopback TCP + port/token-file IPC with overlapped
+  `PrivateAcl`-protected Named Pipes (`\\.\pipe\sotf-<sid>-daemon`,
+  `PIPE_REJECT_REMOTE_CLIENTS`, `FILE_FLAG_FIRST_PIPE_INSTANCE`, owner-SID
+  verification).
+- Add persisted `capture_device` support in `systemwide-state.json`, live
+  capture switching in `DriverManager`, and `list_capture_devices` /
+  `set_capture_device` IPC commands.
+- Add Windows WASAPI `IMMNotificationClient` device hot-plug notifications in
+  `device_listener.rs`.
+- Polish Linux `PipeWireCaptureDriver` with `NODE_LATENCY`, `param_changed`
+  negotiated-format tracking, distinct `SPA_AUDIO_CHANNEL_AUX0+` positions for
+  >8ch streams, dynamic runtime `sotf-virtual` sink creation when the static
+  drop-in is absent, and automatic `cpal` fallback on non-PipeWire desktops.
+- Harden Linux `$XDG_RUNTIME_DIR` vs `$TMPDIR` socket resolution, restrict
+  sticky `/tmp` exemptions strictly to `SOTF_LEGACY_SOCKET`, harden
+  `plugin_sandbox_grants.json` loading (`O_NOFOLLOW` / non-reparse, owner check,
+  1 MiB ceiling), and drop temp file handles before atomic `rename` on Windows.
+
 # 0.1.40
 
 ## Native Linux PipeWire capture & cross-platform initialization fixes

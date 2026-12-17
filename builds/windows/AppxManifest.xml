@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  IgnorableNamespaces="uap uap5 rescap desktop">
+
+  <!-- Version and ProcessorArchitecture are stamped by scripts/build-windows-msix.ps1
+       from the root Cargo.toml workspace version (with .0 quad suffix required by makeappx). -->
+  <Identity
+    Name="SotF.SotFSystemwide"
+    Publisher="CN=817DD0F7-95A7-40FF-AD7A-90E15D2F89AD"
+    Version="0.7.21.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>SotF Systemwide</DisplayName>
+    <PublisherDisplayName>SotF</PublisherDisplayName>
+    <Description>Sound of the Future Systemwide — system-wide audio DSP processor, tray controller, and CLI</Description>
+    <Logo>assets\sotf-44x44.png</Logo>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+    <PackageDependency Name="Microsoft.VCLibs.140.00.UWPDesktop"
+                       MinVersion="14.0.30704.0"
+                       Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="SotFSystemwideTray"
+      Executable="sotf-tray.exe"
+      EntryPoint="Windows.FullTrustApplication">
+
+      <uap:VisualElements
+        DisplayName="SotF Systemwide"
+        Description="System-wide audio DSP processor and configuration tray"
+        BackgroundColor="#131720"
+        Square150x150Logo="assets\sotf-150x150.png"
+        Square44x44Logo="assets\sotf-44x44.png">
+        <uap:DefaultTile Wide310x150Logo="assets\sotf-310x150.png" />
+      </uap:VisualElements>
+
+      <Extensions>
+        <!-- Auto-start the system tray controller when the user signs in -->
+        <desktop:Extension Category="windows.startupTask"
+          Executable="sotf-tray.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask
+            TaskId="SotFSystemwideTrayStartup"
+            Enabled="true"
+            DisplayName="SotF Systemwide Tray" />
+        </desktop:Extension>
+
+        <!-- Auto-start the background audio daemon when the user signs in -->
+        <desktop:Extension Category="windows.startupTask"
+          Executable="sotf-daemon.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask
+            TaskId="SotFSystemwideDaemonStartup"
+            Enabled="true"
+            DisplayName="SotF Systemwide Audio Daemon" />
+        </desktop:Extension>
+
+        <!-- Expose sotf-ctl.exe on PATH for terminal/script control -->
+        <uap5:Extension Category="windows.appExecutionAlias"
+          Executable="sotf-ctl.exe"
+          EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias>
+            <uap5:ExecutionAlias Alias="sotf-ctl.exe" />
+          </uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+
+</Package>

@@ -171,6 +171,11 @@ check_prerequisites() {
     log_success "Prerequisites check passed"
 }
 
+PLUGIN_WORKER_ENTITLEMENTS="$PROJECT_ROOT/builds/macos/plugin-worker-entitlements.plist"
+CTL_BINARY="sotf-ctl"
+WORKER_BINARY="sotf-external-plugin-worker"
+SANDBOX_HELPER_BINARY="sotf-macos-sandbox-helper"
+
 is_macho_file() {
     local file_path="$1"
     [ -f "$file_path" ] && file "$file_path" | grep -q "Mach-O"
@@ -178,17 +183,25 @@ is_macho_file() {
 
 sign_macho_file() {
     local file_path="$1"
+    local -a sign_args=(--force --sign "$DEVELOPER_ID" --options runtime --timestamp)
+    if [ "${file_path##*/}" = "$WORKER_BINARY" ]; then
+        [ -f "$PLUGIN_WORKER_ENTITLEMENTS" ] || {
+            log_error "plugin worker entitlements missing: $PLUGIN_WORKER_ENTITLEMENTS"
+            exit 1
+        }
+        sign_args+=(--entitlements "$PLUGIN_WORKER_ENTITLEMENTS")
+    fi
 
-    codesign --force --sign "$DEVELOPER_ID" \
-        --options runtime \
-        --timestamp \
-        "$file_path"
+    codesign "${sign_args[@]}" "$file_path"
 }
 
 sign_code_bundle() {
     local bundle_path="$1"
 
-    codesign --force --deep --sign "$DEVELOPER_ID" \
+    # Never use --deep on .app bundles: nested Mach-O helpers (including
+    # sotf-external-plugin-worker) were already signed inside-out with their
+    # own distinct entitlements, and --deep would overwrite them.
+    codesign --force --sign "$DEVELOPER_ID" \
         --options runtime \
         --timestamp \
         "$bundle_path"
@@ -245,6 +258,21 @@ verify_payload_signatures() {
         if ! grep "^CodeDirectory" <<< "$info" | grep -qF "(runtime)"; then
             log_error "Hardened runtime not enabled: ${candidate#$root_dir/}"
             failures=$((failures + 1))
+        fi
+        # Entitlement isolation: ONLY sotf-external-plugin-worker may carry
+        # disable-library-validation. Fail closed if any other binary gets it.
+        local ent
+        ent=$(codesign -d --entitlements :- "$candidate" 2>/dev/null || true)
+        if [ "${candidate##*/}" = "$WORKER_BINARY" ]; then
+            if ! grep -q "com.apple.security.cs.disable-library-validation" <<< "$ent"; then
+                log_error "Missing disable-library-validation entitlement on worker: ${candidate#$root_dir/}"
+                failures=$((failures + 1))
+            fi
+        else
+            if grep -q "com.apple.security.cs.disable-library-validation" <<< "$ent"; then
+                log_error "Unexpected disable-library-validation entitlement on non-worker: ${candidate#$root_dir/}"
+                failures=$((failures + 1))
+            fi
         fi
     done < <(find "$root_dir" -type f -print0)
     [ "$failures" -eq 0 ]
@@ -348,8 +376,8 @@ build_components() {
 
     if $DEBUG; then
         # Debug builds - call cargo directly since Justfile only has release targets
-        log_info "Building daemon binary (debug)..."
-        cargo build -p sotf-daemon --features hal
+        log_info "Building daemon and ctl binaries (debug)..."
+        cargo build -p sotf-daemon --features hal -p sotf-ctl
 
         if $BUILD_HAL; then
             log_info "Building HAL driver (debug)..."
@@ -370,9 +398,33 @@ build_components() {
         fi
     fi
 
+    # Build the isolated external-plugin worker and macOS sandbox helper from
+    # sotf-host in the sibling sotf-daw workspace so AU/VST3/CLAP plugins run sandboxed.
+    if [ -f "$PROJECT_ROOT/../sotf-daw/Cargo.toml" ]; then
+        log_info "Building external plugin worker and macOS sandbox helper ($BUILD_TYPE)..."
+        if $DEBUG; then
+            CARGO_TARGET_DIR="$cargo_target_dir" cargo build \
+                --manifest-path "$PROJECT_ROOT/../sotf-daw/Cargo.toml" \
+                -p sotf-host \
+                --features external-plugin-clap,external-plugin-vst3,external-plugin-au \
+                --bin "$WORKER_BINARY" --bin "$SANDBOX_HELPER_BINARY"
+        else
+            CARGO_TARGET_DIR="$cargo_target_dir" cargo build \
+                --manifest-path "$PROJECT_ROOT/../sotf-daw/Cargo.toml" \
+                --profile dist \
+                -p sotf-host \
+                --features external-plugin-clap,external-plugin-vst3,external-plugin-au \
+                --bin "$WORKER_BINARY" --bin "$SANDBOX_HELPER_BINARY"
+        fi
+    fi
+
     # Verify daemon binary exists
     if [ ! -f "$DAEMON_BUILD_DIR/$DAEMON_BINARY" ]; then
         log_error "Daemon binary not found at $DAEMON_BUILD_DIR/$DAEMON_BINARY"
+        exit 1
+    fi
+    if [ ! -f "$DAEMON_BUILD_DIR/$CTL_BINARY" ]; then
+        log_error "CLI binary not found at $DAEMON_BUILD_DIR/$CTL_BINARY"
         exit 1
     fi
     if [ ! -f "$BUILD_DIR/$SYSTEMWIDE_BINARY" ]; then
@@ -530,7 +582,7 @@ EOF
     # Create PkgInfo
     echo -n "APPL????" > "$APP_BUNDLE/Contents/PkgInfo"
 
-    # Copy daemon binary to Helpers
+    # Copy daemon, CLI, and external-plugin worker binaries to Helpers
     cp "$DAEMON_BUILD_DIR/$DAEMON_BINARY" "$APP_BUNDLE/Contents/Helpers/"
     chmod +x "$APP_BUNDLE/Contents/Helpers/$DAEMON_BINARY"
     if ! cmp -s \
@@ -538,6 +590,36 @@ EOF
         "$APP_BUNDLE/Contents/Helpers/$DAEMON_BINARY"; then
         log_error "Embedded daemon differs from freshly built daemon"
         exit 1
+    fi
+
+    cp "$DAEMON_BUILD_DIR/$CTL_BINARY" "$APP_BUNDLE/Contents/Helpers/"
+    chmod +x "$APP_BUNDLE/Contents/Helpers/$CTL_BINARY"
+
+    if [ -f "$DAEMON_BUILD_DIR/$WORKER_BINARY" ]; then
+        cp "$DAEMON_BUILD_DIR/$WORKER_BINARY" "$APP_BUNDLE/Contents/Helpers/"
+        chmod +x "$APP_BUNDLE/Contents/Helpers/$WORKER_BINARY"
+        log_success "Bundled external plugin worker in Helpers"
+    else
+        log_error "External plugin worker not found at $DAEMON_BUILD_DIR/$WORKER_BINARY"
+        exit 1
+    fi
+    if [ -f "$DAEMON_BUILD_DIR/$SANDBOX_HELPER_BINARY" ]; then
+        cp "$DAEMON_BUILD_DIR/$SANDBOX_HELPER_BINARY" "$APP_BUNDLE/Contents/Helpers/"
+        chmod +x "$APP_BUNDLE/Contents/Helpers/$SANDBOX_HELPER_BINARY"
+        log_success "Bundled macOS sandbox helper in Helpers"
+    else
+        log_error "macOS sandbox helper not found at $DAEMON_BUILD_DIR/$SANDBOX_HELPER_BINARY"
+        exit 1
+    fi
+
+    # Bundle uninstallers inside Resources for end-user clean removal
+    if [ -f "$PROJECT_ROOT/scripts/uninstall-sotf.sh" ]; then
+        cp "$PROJECT_ROOT/scripts/uninstall-sotf.sh" "$APP_BUNDLE/Contents/Resources/"
+        chmod +x "$APP_BUNDLE/Contents/Resources/uninstall-sotf.sh"
+    fi
+    if [ -f "$PROJECT_ROOT/scripts/uninstall-hal.sh" ]; then
+        cp "$PROJECT_ROOT/scripts/uninstall-hal.sh" "$APP_BUNDLE/Contents/Resources/"
+        chmod +x "$APP_BUNDLE/Contents/Resources/uninstall-hal.sh"
     fi
 
     # Copy HAL driver bundle to Resources only for the legacy DMG/manual
@@ -826,8 +908,8 @@ send_daemon_shutdown() {
 
     echo "Requesting sotf-daemon shutdown via $socket_path"
 
-    if [ -x /usr/bin/python3 ]; then
-        /usr/bin/python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(0.2); s.connect(sys.argv[1]); s.sendall(b"{\"command\":\"shutdown\"}\n"); s.close()' "$socket_path" >/dev/null 2>&1 && return 0
+    if [ -x /Applications/sotf-systemwide.app/Contents/Helpers/sotf-ctl ]; then
+        /Applications/sotf-systemwide.app/Contents/Helpers/sotf-ctl --socket "$socket_path" shutdown >/dev/null 2>&1 && return 0
     fi
 
     if [ -x /usr/bin/nc ]; then
@@ -1299,13 +1381,13 @@ if [ -z "$DAEMON_SOCKET" ]; then
 fi
 echo "Daemon control socket: $DAEMON_SOCKET"
 
-# daemon_smoke.py (staged next to this script) polls status with visible
-# progress, fails fast on terminal faults, and tolerates a powered-off
-# desired output device: the install proceeds with a loud warning and
-# ConfigBar surfaces the fault at runtime. A powered-off USB interface must
-# not fail an otherwise healthy install.
+# Native compiled smoke test (zero Python / Xcode CLT dependency on end-user
+# Macs): polls status with visible progress, fails fast on terminal faults, and
+# tolerates a powered-off desired output device so the install proceeds with a
+# loud warning while ConfigBar surfaces the fault at runtime.
+CTL_BIN="/Applications/sotf-systemwide.app/Contents/Helpers/sotf-ctl"
 SMOKE_STATUS=0
-SMOKE_OUTPUT="$(as_console_user /usr/bin/python3 "$SCRIPT_DIR/daemon_smoke.py" "$DAEMON_SOCKET" 2>&1)" || SMOKE_STATUS=$?
+SMOKE_OUTPUT="$(as_console_user "$CTL_BIN" smoke "$DAEMON_SOCKET" 2>&1)" || SMOKE_STATUS=$?
 echo "$SMOKE_OUTPUT"
 if [ "$SMOKE_STATUS" -ne 0 ]; then
     echo "Error: daemon smoke test failed; last daemon log lines:"
@@ -1470,8 +1552,8 @@ send_daemon_shutdown() {
 
     echo "Requesting sotf-daemon shutdown via $socket_path"
 
-    if [ -x /usr/bin/python3 ]; then
-        /usr/bin/python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(0.2); s.connect(sys.argv[1]); s.sendall(b"{\"command\":\"shutdown\"}\n"); s.close()' "$socket_path" >/dev/null 2>&1 && return 0
+    if [ -x /Applications/sotf-systemwide.app/Contents/Helpers/sotf-ctl ]; then
+        /Applications/sotf-systemwide.app/Contents/Helpers/sotf-ctl --socket "$socket_path" shutdown >/dev/null 2>&1 && return 0
     fi
 
     if [ -x /usr/bin/nc ]; then
@@ -1728,6 +1810,11 @@ DISTXML
     cat >> "$DMG_DIR/distribution.xml" << DISTXML
 
     <options hostArchitectures="$PACKAGE_HOST_ARCHITECTURES"/>
+    <volume-check>
+        <allowed-os-versions>
+            <os-version min="15.0"/>
+        </allowed-os-versions>
+    </volume-check>
 
     <choices-outline>
 DISTXML

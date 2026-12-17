@@ -18,10 +18,10 @@ use driver_common::{DriverConfig, DriverStatus};
 /// A coalescable notification that output-device state may have changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
-    not(any(target_os = "macos", test)),
+    not(any(target_os = "macos", target_os = "windows", test)),
     allow(
         dead_code,
-        reason = "the portable listener is inert; CoreAudio constructs these notifications"
+        reason = "the portable listener is inert; CoreAudio and WASAPI construct these notifications"
     )
 )]
 pub(super) enum DevicePropertyEvent {
@@ -32,11 +32,11 @@ pub(super) enum DevicePropertyEvent {
 
 /// Bounded notifications: callbacks publish bits, and the control owner rereads
 /// current hardware state. Repeated churn cannot allocate or build a backlog.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 #[derive(Default)]
 struct PendingDeviceEvents(std::sync::atomic::AtomicU8);
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 impl PendingDeviceEvents {
     fn publish(&self, event: DevicePropertyEvent) {
         self.0
@@ -93,10 +93,10 @@ pub(super) fn external_rate_request(
     ))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(super) struct OutputDeviceListener;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 impl OutputDeviceListener {
     pub(super) fn new() -> Self {
         Self
@@ -112,6 +112,171 @@ impl OutputDeviceListener {
 
     pub(super) fn nominal_sample_rate(&self, _name: &str) -> Option<u32> {
         None
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(super) use windows_mmdevice::OutputDeviceListener;
+
+#[cfg(target_os = "windows")]
+mod windows_mmdevice {
+    use super::{DevicePropertyEvent, PendingDeviceEvents};
+    use std::sync::{Arc, Condvar, Mutex};
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Media::Audio::{
+        DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
+        IMMNotificationClient_Impl, MMDeviceEnumerator, PKEY_AudioEngine_DeviceFormat, eAll,
+        eRender,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows_core::{PCWSTR, Result as WinResult, implement};
+
+    #[implement(IMMNotificationClient)]
+    struct NotificationClient {
+        pending: Arc<PendingDeviceEvents>,
+    }
+
+    impl IMMNotificationClient_Impl for NotificationClient_Impl {
+        fn OnDeviceStateChanged(
+            &self,
+            _pwstrdeviceid: &PCWSTR,
+            _dwnewstate: DEVICE_STATE,
+        ) -> WinResult<()> {
+            self.pending.publish(DevicePropertyEvent::DeviceList);
+            Ok(())
+        }
+
+        fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> WinResult<()> {
+            self.pending.publish(DevicePropertyEvent::DeviceList);
+            Ok(())
+        }
+
+        fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> WinResult<()> {
+            self.pending.publish(DevicePropertyEvent::DeviceList);
+            Ok(())
+        }
+
+        fn OnDefaultDeviceChanged(
+            &self,
+            flow: EDataFlow,
+            _role: ERole,
+            _pwstrdefaultdeviceid: &PCWSTR,
+        ) -> WinResult<()> {
+            if flow == eRender || flow == eAll {
+                self.pending.publish(DevicePropertyEvent::DefaultOutput);
+            } else {
+                self.pending.publish(DevicePropertyEvent::DeviceList);
+            }
+            Ok(())
+        }
+
+        fn OnPropertyValueChanged(
+            &self,
+            _pwstrdeviceid: &PCWSTR,
+            key: &PROPERTYKEY,
+        ) -> WinResult<()> {
+            if *key == PKEY_AudioEngine_DeviceFormat {
+                self.pending.publish(DevicePropertyEvent::NominalRate);
+            } else {
+                self.pending.publish(DevicePropertyEvent::DeviceList);
+            }
+            Ok(())
+        }
+    }
+
+    pub(crate) struct OutputDeviceListener {
+        pending: Arc<PendingDeviceEvents>,
+        shutdown: Arc<(Mutex<bool>, Condvar)>,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl OutputDeviceListener {
+        pub(crate) fn new() -> Self {
+            let pending = Arc::new(PendingDeviceEvents::default());
+            let shutdown = Arc::new((Mutex::new(false), Condvar::new()));
+            if std::env::var("SOTF_DEVICE_LISTENER")
+                .ok()
+                .is_some_and(|value| value.trim() == "0")
+            {
+                return Self {
+                    pending,
+                    shutdown,
+                    worker: None,
+                };
+            }
+
+            let thread_pending = Arc::clone(&pending);
+            let thread_shutdown = Arc::clone(&shutdown);
+            let worker = std::thread::Builder::new()
+                .name("sotf-wasapi-device-listener".to_string())
+                .spawn(move || {
+                    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                    if hr.is_err() {
+                        log::warn!("WASAPI device listener CoInitializeEx failed: {hr:?}");
+                        return;
+                    }
+                    let result: WinResult<()> = (|| unsafe {
+                        let enumerator: IMMDeviceEnumerator =
+                            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+                        let client: IMMNotificationClient = NotificationClient {
+                            pending: thread_pending,
+                        }
+                        .into();
+                        enumerator.RegisterEndpointNotificationCallback(&client)?;
+                        log::info!("WASAPI MMDevice hot-plug notification listener registered");
+
+                        let (lock, cvar) = &*thread_shutdown;
+                        let mut stop = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while !*stop {
+                            stop = cvar.wait(stop).unwrap_or_else(|e| e.into_inner());
+                        }
+                        drop(stop);
+
+                        let _ = enumerator.UnregisterEndpointNotificationCallback(&client);
+                        Ok(())
+                    })();
+                    if let Err(error) = result {
+                        log::warn!("WASAPI device listener inactive: {error}");
+                    }
+                    unsafe {
+                        CoUninitialize();
+                    }
+                })
+                .ok();
+
+            Self {
+                pending,
+                shutdown,
+                worker,
+            }
+        }
+
+        pub(crate) fn watch_output_device(&mut self, _name: Option<&str>) {}
+
+        pub(crate) fn invalidate_watch(&mut self) {}
+
+        pub(crate) fn drain_events(&mut self) -> Vec<DevicePropertyEvent> {
+            self.pending.drain()
+        }
+
+        pub(crate) fn nominal_sample_rate(&self, _name: &str) -> Option<u32> {
+            None
+        }
+    }
+
+    impl Drop for OutputDeviceListener {
+        fn drop(&mut self) {
+            let (lock, cvar) = &*self.shutdown;
+            if let Ok(mut stop) = lock.lock() {
+                *stop = true;
+                cvar.notify_all();
+            }
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
     }
 }
 

@@ -144,7 +144,7 @@ case "$TARGET" in
             -e "CXX_${underscored}=${mingw_prefix}-clang++" \
             -e "AR_${underscored}=${mingw_prefix}-ar" \
             -e "CARGO_TARGET_${upper}_LINKER=${mingw_prefix}-clang" \
-            "$IMAGE" bash -c "cargo build --profile dist --target $WINDOWS_TARGET -p sotf-daemon --bin sotf-daemon && ./scripts/build-windows-zip.sh /build-target/$WINDOWS_TARGET/dist/sotf-daemon.exe $WINDOWS_ARCH_LABEL"
+            "$IMAGE" bash -c "cargo build --profile dist --target $WINDOWS_TARGET -p sotf-daemon --bin sotf-daemon -p sotf-ctl --bin sotf-ctl -p sotf-tray --bin sotf-tray && cargo build --manifest-path ../sotf-daw/Cargo.toml --profile dist --target $WINDOWS_TARGET --target-dir /build-target -p sotf-host --features external-plugin-clap,external-plugin-vst3 --bin sotf-external-plugin-worker --bin sotf-windows-sandbox-launcher && ./scripts/build-windows-zip.sh /build-target/$WINDOWS_TARGET/dist/sotf-daemon.exe $WINDOWS_ARCH_LABEL"
         ;;
 esac
 

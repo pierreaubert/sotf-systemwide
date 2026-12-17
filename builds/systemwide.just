@@ -31,8 +31,8 @@ test-systemwide-linux-arm64:
 		--platform linux/arm64 \
 		--progress plain \
 		--tag "$image" \
-		--file ../sotf/builds/systemwide/Dockerfile.test-linux-arm64 \
-		..
+		--file builds/systemwide/Dockerfile.test-linux-arm64 \
+		builds/systemwide
 	docker run --rm \
 		--platform linux/arm64 \
 		--volume "$project_root:/workspace:ro" \

@@ -19,7 +19,8 @@
 # nor rustup retries/resumes them sufficiently. Base-image layers
 # arrive through Docker's own resumable pull, and a toolchain built
 # against bookworm glibc runs fine on noble's newer glibc.
-FROM rust:bookworm AS toolchain
+ARG RUST_TOOLCHAIN=1.100.1
+FROM rust:${RUST_TOOLCHAIN}-bookworm AS toolchain
 
 FROM ubuntu:24.04 AS builder
 COPY --from=toolchain /usr/local/cargo /usr/local/cargo
@@ -39,8 +40,10 @@ RUN apt-get update \
         file \
         git \
         libasound2-dev \
+        libfontconfig1-dev \
         libpipewire-0.3-dev \
         libspa-0.2-dev \
+        libxkbcommon-x11-dev \
         libclang-dev \
         libsqlite3-dev \
         libssl-dev \

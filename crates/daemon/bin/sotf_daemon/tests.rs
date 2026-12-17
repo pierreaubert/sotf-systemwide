@@ -741,6 +741,11 @@ fn command_name_covers_all_variants() {
             },
             "set_device",
         ),
+        (Command::ListCaptureDevices, "list_capture_devices"),
+        (
+            Command::SetCaptureDevice { device: None },
+            "set_capture_device",
+        ),
         (
             Command::ApplyConfiguration {
                 sample_rate: Some(96_000),
@@ -1400,18 +1405,14 @@ mod ipc_safety_tests {
         UnixStream::pair().expect("unix stream pair")
     }
 
-    /// Connected IPC test pair: `UnixStream::pair` on Unix, loopback TCP
-    /// accept on Windows. Keeps `handle_client` round-trip tests portable.
+    /// Connected IPC test pair: `UnixStream::pair` on Unix, `PrivateAcl`
+    /// Named Pipe pair on Windows. Keeps `handle_client` round-trip tests portable.
     #[cfg(windows)]
     fn ipc_test_pair() -> (
         crate::ipc_transport::IpcStream,
         crate::ipc_transport::IpcStream,
     ) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test listener");
-        let addr = listener.local_addr().expect("test listener addr");
-        let client = std::net::TcpStream::connect(addr).expect("connect test client");
-        let (server, _) = listener.accept().expect("accept test client");
-        (client, server)
+        crate::ipc_transport::test_pipe_pair().expect("windows named pipe pair")
     }
 
     fn assert_fake_driver_uses_lab_output(daemon: &AudioDaemon) {

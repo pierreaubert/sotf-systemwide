@@ -53,13 +53,17 @@ check_fails "zip script rejects unknown arch" ./scripts/build-windows-zip.sh /de
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
 printf 'MZ dummy\n' > "$workdir/sotf-daemon.exe"
+printf 'MZ ctl\n' > "$workdir/sotf-ctl.exe"
 version=$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
 check "zip script packages dummy exe" \
     env SOTF_DIST_DIR="$workdir/out" ./scripts/build-windows-zip.sh "$workdir/sotf-daemon.exe" x64
 zip_path="$workdir/out/sotf-systemwide-${version}-windows-x64.zip"
 check "zip named for workspace version" test -s "$zip_path"
-listing=$(unzip -Z1 "$zip_path" | sort | paste -sd' ' -)
-check "zip contains exe + README at root" test "$listing" = "README.txt sotf-daemon.exe"
+listing=$(unzip -Z1 "$zip_path" | sort)
+check "zip contains sotf-daemon.exe at root" grep -qx 'sotf-daemon.exe' <<< "$listing"
+check "zip contains sotf-ctl.exe at root" grep -qx 'sotf-ctl.exe' <<< "$listing"
+check "zip contains README.txt at root" grep -qx 'README.txt' <<< "$listing"
+check "zip stages third-party notices" grep -q '^notices/' <<< "$listing"
 check "README is versioned" \
     sh -c "unzip -p '$zip_path' README.txt | grep -q 'SotF Systemwide v$version (Windows x64)'"
 

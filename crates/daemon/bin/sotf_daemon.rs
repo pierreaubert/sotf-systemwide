@@ -5,7 +5,7 @@
 //! to control audio playback, query status, and configure plugins via JSON messages.
 //!
 //! Protocol: JSON messages (one JSON object per line) over a Unix domain
-//! socket on Unix and a loopback TCP listener on Windows (see `ipc_transport`).
+//! socket on Unix and a `PrivateAcl`-protected Named Pipe on Windows (see `ipc_transport`).
 //!
 //! The daemon is cross-platform:
 //! - macOS: Uses CoreAudio HAL driver for system audio capture

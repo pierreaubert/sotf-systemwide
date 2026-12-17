@@ -107,14 +107,19 @@ def main():
     missed = sum(case["exceeded_period"] for case in report["cases"])
     report.update(reference_sample_rate_hz=args.sample_rate, cases_exceeding_period=missed,
                   enforce_period=args.enforce_period)
+    parking_lot_dep = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))[
+        "workspace"
+    ]["dependencies"]["parking_lot"]
+    parking_lot_features = (
+        parking_lot_dep.get("features", []) if isinstance(parking_lot_dep, dict) else []
+    )
     report.update(created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                   host=platform.platform(), profile="release", source_sha256=after,
                   rustc=subprocess.check_output(["rustc", "--version"], text=True).strip(),
                   binary_sha256=digest(executable), executable=str(executable),
                   build_log_sha256=digest(build_log),
                   source_snapshot_sha256={"before": digest(before_path), "after": digest(after_path)},
-                  parking_lot_workspace_features=tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-                      ["workspace"]["dependencies"]["parking_lot"]["features"],
+                  parking_lot_workspace_features=parking_lot_features,
                   limits=["No device is opened; native CPAL backend/trampoline and DSP/output callbacks are excluded.",
                           "Each case uses a fresh Rust thread; observer canaries precede the first callback.",
                           "Counts cover Rust GlobalAlloc calls; foreign C allocator activity is not counted.",

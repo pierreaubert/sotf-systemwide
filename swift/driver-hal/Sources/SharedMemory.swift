@@ -227,6 +227,9 @@ private func sharedMemoryFileIsDaemonOwned(_ statBuf: stat) -> Bool {
     if let overridePath = environment["SOTF_HAL_SHARED_MEMORY_PATH"], !overridePath.isEmpty {
         return true
     }
+    if let runtimeDir = environment["SOTF_SYSTEMWIDE_RUNTIME_DIR"], !runtimeDir.isEmpty {
+        return true
+    }
     return false
 }
 
@@ -597,10 +600,10 @@ final class SharedAudioBuffer {
                 channelCount: channelCount
             )
             halLog(
-                "SharedMemory: queued reconnect geometry (sampleRate)Hz, "
-                    + "(bufferFrames) frames, (channelCount) channels; "
-                    + "active remains (activeSampleRate)Hz, (activeBufferFrames) frames, "
-                    + "(activeChannelCount) channels"
+                "SharedMemory: queued reconnect geometry \(sampleRate)Hz, "
+                    + "\(bufferFrames) frames, \(channelCount) channels; "
+                    + "active remains \(activeSampleRate)Hz, \(activeBufferFrames) frames, "
+                    + "\(activeChannelCount) channels"
             )
         }
 

@@ -1,5 +1,8 @@
 use super::command::Command;
-use super::configured::{configured_output_device, persist_output_device};
+use super::configured::{
+    configured_capture_device, configured_output_device, persist_capture_device,
+    persist_output_device,
+};
 use super::consts::LEGACY_SOCKET_PATH;
 use super::consts::MAX_HAL_CHANNELS;
 use super::consts::SUPPORTED_SAMPLE_RATES;
@@ -38,9 +41,7 @@ use super::types::PipelinePlan;
 use super::types::read_ipc_line_bounded;
 use crate::ipc_transport::IpcStream;
 #[cfg(windows)]
-use crate::ipc_transport::bind_windows_listener;
-#[cfg(windows)]
-use crate::ipc_transport::windows_port_file_is_live as socket_is_unix_socket;
+use crate::ipc_transport::{bind_windows_listener, cleanup_windows_rendezvous};
 use driver_common::DriverConfig;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -1752,6 +1753,8 @@ impl SystemwideController {
             Command::SetVolume { volume } => self.handle_set_volume(volume),
             Command::ListDevices => self.handle_list_devices(),
             Command::SetDevice { device } => self.handle_set_device(&device),
+            Command::ListCaptureDevices => self.handle_list_capture_devices(),
+            Command::SetCaptureDevice { device } => self.handle_set_capture_device(device.as_deref()),
             Command::ApplyConfiguration {
                 sample_rate,
                 buffer_frames,
@@ -2451,6 +2454,123 @@ impl SystemwideController {
             })),
             Err(e) => Response::err(format!("Failed to list devices: {}", e)),
         }
+    }
+
+    pub(super) fn handle_list_capture_devices(&self) -> Response {
+        let driver_status = self.driver_manager.lock().status();
+        let current_capture_device = configured_capture_device();
+        if self.driver_manager.lock().is_lab_backend() {
+            return Response::ok(serde_json::json!({
+                "current_capture_device": current_capture_device,
+                "driver_name": driver_status.driver_name,
+                "driver_installed": driver_status.driver_installed,
+                "capture_active": driver_status.capture_active,
+                "devices": [{
+                    "name": "Systemwide Lab Capture",
+                    "is_default": true,
+                    "is_selected": true,
+                    "is_virtual_candidate": true,
+                    "class": "virtual",
+                    "channels": driver_status.channel_count,
+                    "sample_rate": driver_status.sample_rate,
+                }],
+            }));
+        }
+
+        let inputs = match sotf_audio::devices::list_input_devices() {
+            Ok(inputs) => inputs,
+            Err(error) => return Response::err(format!("Failed to list capture devices: {error}")),
+        };
+        let devices: Vec<serde_json::Value> = inputs
+            .iter()
+            .map(|device| {
+                let is_selected = current_capture_device
+                    .as_deref()
+                    .is_some_and(|selected| selected.eq_ignore_ascii_case(&device.name));
+                let class = device.device_class();
+                let mut info = serde_json::json!({
+                    "name": device.name,
+                    "is_default": device.is_default,
+                    "id": device.device_id,
+                    "class": class.as_str(),
+                    "is_virtual_candidate": class == sotf_audio::devices::DeviceClass::Virtual,
+                    "is_selected": is_selected,
+                });
+                if let Some(config) = &device.default_config {
+                    info["channels"] = config.channels.into();
+                    info["sample_rate"] = config.sample_rate.into();
+                }
+                info
+            })
+            .collect();
+
+        Response::ok(serde_json::json!({
+            "current_capture_device": current_capture_device,
+            "driver_name": driver_status.driver_name,
+            "driver_installed": driver_status.driver_installed,
+            "capture_active": driver_status.capture_active,
+            "devices": devices,
+        }))
+    }
+
+    pub(super) fn handle_set_capture_device(&self, device: Option<&str>) -> Response {
+        let normalized = device
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+
+        let new_status = match self
+            .driver_manager
+            .lock()
+            .set_capture_device(normalized.as_deref())
+        {
+            Ok(status) => status,
+            Err(error) => {
+                return Response::err(format!("Failed to select capture device: {error}"));
+            }
+        };
+
+        if let Err(error) = persist_capture_device(normalized.as_deref()) {
+            log::warn!("Failed to persist capture device selection: {error}");
+        }
+
+        // If playback is active (or wanted) and the newly selected capture
+        // device is installed, rebuild the pipeline so the engine attaches to
+        // the new CaptureSource immediately.
+        let playback_wanted = self.system_state.lock().playback_wanted;
+        if playback_wanted && new_status.driver_installed && new_status.driver_ready {
+            let fallback_input_channels = usize::try_from(new_status.channel_count)
+                .ok()
+                .filter(|channels| *channels > 0)
+                .unwrap_or(2);
+            let plan = {
+                let state = self.system_state.lock();
+                state.applied_spec().and_then(|spec| {
+                    state.prepare_from_spec(spec, fallback_input_channels).ok()
+                })
+            };
+            if let Some(plan) = plan {
+                let (sample_rate, buffer_frames) = self.processing_timing(&new_status);
+                let rebuild = self.apply_pipeline_plan_with_driver_config(
+                    plan,
+                    new_status.clone(),
+                    sample_rate,
+                    buffer_frames,
+                    PipelineApplyIntent::RebuildOutput,
+                );
+                if !rebuild.success {
+                    return rebuild;
+                }
+            }
+        }
+
+        Response::ok(serde_json::json!({
+            "capture_device": normalized,
+            "driver_name": new_status.driver_name,
+            "driver_installed": new_status.driver_installed,
+            "driver_ready": new_status.driver_ready,
+            "capture_active": new_status.capture_active,
+        }))
     }
 
     fn resolve_safe_output_device(&self, device: &str) -> Result<String, String> {
@@ -5039,8 +5159,8 @@ impl SystemwideController {
         // a TOCTOU-safe stale-socket discipline (try `bind()` first, only
         // unlink a positively confirmed stale socket -- never a regular
         // file, FIFO, or symlink; see `bind_unix_socket`). On Windows it is
-        // a loopback TCP listener whose OS-assigned port is published in
-        // the port file at `socket_path` (see `bind_windows_listener`).
+        // a `PrivateAcl`-protected Named Pipe with `PIPE_REJECT_REMOTE_CLIENTS`
+        // and `FILE_FLAG_FIRST_PIPE_INSTANCE` (see `bind_windows_listener`).
         #[cfg(unix)]
         let listener = bind_unix_socket(&socket_path).map_err(|error| {
             format!(
@@ -5049,13 +5169,20 @@ impl SystemwideController {
             )
         })?;
         #[cfg(windows)]
-        let (listener, ipc_auth_token) = bind_windows_listener(&socket_path).map_err(|error| {
+        let listener = bind_windows_listener(&socket_path).map_err(|error| {
             format!(
-                "failed to bind daemon socket {}: {error}",
+                "failed to bind daemon named pipe for {}: {error}",
                 socket_path.display()
             )
         })?;
+        #[cfg(unix)]
         println!("Audio daemon listening on {}", socket_path.display());
+        #[cfg(windows)]
+        println!(
+            "Audio daemon listening on {} ({})",
+            listener.pipe_name(),
+            socket_path.display()
+        );
 
         // NOTE: the legacy `/tmp/autoeq_audio.sock` symlink that previous
         // versions of the daemon created on each startup has been
@@ -5072,8 +5199,6 @@ impl SystemwideController {
         listener.set_nonblocking(true)?;
         let initial_playback_thread = self.spawn_initial_driver_playback();
         let active_clients = Arc::new(AtomicUsize::new(0));
-        #[cfg(windows)]
-        let authenticating_clients = Arc::new(AtomicUsize::new(0));
         let mut client_threads: Vec<(std::thread::JoinHandle<()>, IpcStream)> = Vec::new();
 
         loop {
@@ -5126,19 +5251,6 @@ impl SystemwideController {
                         }
                     };
 
-                    // Never read authentication bytes in the accept loop. A
-                    // separate small admission budget bounds slow handshakes;
-                    // retained shutdown streams also unblock these workers.
-                    #[cfg(windows)]
-                    let auth_slot = {
-                        const MAX_PENDING_AUTHENTICATIONS: usize = 8;
-                        if !try_acquire_slot(&authenticating_clients, MAX_PENDING_AUTHENTICATIONS) {
-                            log::warn!("Rejecting IPC connection: authentication workers busy");
-                            continue;
-                        }
-                        ClientSlot(Arc::clone(&authenticating_clients))
-                    };
-
                     if !try_acquire_client_slot(&active_clients) {
                         log::warn!(
                             "Rejecting IPC client: maximum of {} active clients reached",
@@ -5157,21 +5269,9 @@ impl SystemwideController {
                             }
                         };
                     let daemon = self.clone();
-                    #[cfg(windows)]
-                    let expected_token = ipc_auth_token.clone();
 
                     let thread = std::thread::spawn(move || {
                         let _client_slot = client_slot;
-                        #[cfg(windows)]
-                        {
-                            let authenticated =
-                                crate::ipc_transport::authenticate_client(&stream, &expected_token);
-                            drop(auth_slot);
-                            if let Err(error) = authenticated {
-                                log::warn!("Rejected unauthenticated IPC client: {error}");
-                                return;
-                            }
-                        }
                         daemon.handle_client(stream, peer_class);
                     });
                     client_threads.push((thread, shutdown_stream));
@@ -5202,14 +5302,15 @@ impl SystemwideController {
         }
         join_initial_playback_thread(initial_playback_thread);
 
-        // Cleanup -- only remove our own socket entry, after re-verifying
-        // it is still a socket. We deliberately do NOT unlink the legacy
-        // `/tmp/autoeq_audio.sock` here: if it exists and is not ours,
-        // it's not our business to remove (avoid the prior TOCTOU /
-        // symlink-following hazard at shutdown).
+        // Cleanup -- only remove our own socket/rendezvous entry after
+        // verifying ownership/type. We deliberately do NOT unlink the legacy
+        // `/tmp/autoeq_audio.sock` unless it is still a Unix socket.
+        #[cfg(unix)]
         if socket_is_unix_socket(&socket_path) {
             let _ = std::fs::remove_file(&socket_path);
         }
+        #[cfg(windows)]
+        cleanup_windows_rendezvous(&socket_path);
 
         let _ = config_watcher.join();
 

@@ -19,3 +19,9 @@ build-windows-exe:
 [windows]
 dist-windows:
 	powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1 -Configuration Dist -StaticCrt
+
+# Microsoft Store / sideload MSIX package (sotf-daemon + sotf-tray + sotf-ctl + external-plugin-worker).
+[group('build-windows')]
+[windows]
+dist-windows-msix:
+	powershell -ExecutionPolicy Bypass -File scripts/build-windows-msix.ps1 -Configuration Dist

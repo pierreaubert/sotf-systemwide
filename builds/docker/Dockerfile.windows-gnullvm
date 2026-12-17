@@ -14,8 +14,10 @@
 FROM ubuntu:24.04
 
 ARG WINDOWS_TARGET=x86_64-pc-windows-gnullvm
-ARG RUST_TOOLCHAIN=1.99.0
+ARG RUST_TOOLCHAIN=1.100.1
 ARG LLVM_MINGW_VERSION=20260421
+ARG LLVM_MINGW_SHA256_AMD64=""
+ARG LLVM_MINGW_SHA256_ARM64=""
 ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -76,6 +78,14 @@ RUN --mount=type=bind,from=mingwcache,target=/mingwcache \
         done; \
     fi; \
     test -s /tmp/llvm-mingw.tar.xz || { echo "llvm-mingw tarball unavailable (no cache, download failed)"; exit 1; }; \
+    expected_sha=""; \
+    case "${TARGETARCH}" in \
+        amd64) expected_sha="${LLVM_MINGW_SHA256_AMD64}" ;; \
+        arm64) expected_sha="${LLVM_MINGW_SHA256_ARM64}" ;; \
+    esac; \
+    if [ -n "$expected_sha" ]; then \
+        echo "${expected_sha}  /tmp/llvm-mingw.tar.xz" | sha256sum -c -; \
+    fi; \
     tar -xJf /tmp/llvm-mingw.tar.xz -C /opt && \
     mv "/opt/llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-${mingw_host}" /opt/llvm-mingw && \
     rm /tmp/llvm-mingw.tar.xz

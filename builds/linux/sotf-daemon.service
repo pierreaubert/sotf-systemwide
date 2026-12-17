@@ -7,7 +7,12 @@ Wants=pipewire.service
 Type=simple
 ExecStart=%h/.local/bin/sotf-daemon
 RuntimeDirectory=sotf
+RuntimeDirectoryMode=0700
 Environment=SOTF_SYSTEMWIDE_RUNTIME_DIR=%t/sotf
+UMask=0077
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=no
 Restart=on-failure
 RestartSec=2
 

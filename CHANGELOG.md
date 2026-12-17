@@ -6,14 +6,40 @@ release is recorded here.
 
 ## [Unreleased]
 
-- The daemon now surfaces the `NullDriver` fallback as a
-  capture-unavailable warning instead of letting it look like working
-  capture, and the real per-platform driver support is documented.
-- The capture queue is now an `rtrb` SPSC ring with bulk transfer and a
-  drop-block overflow policy.
-- A zero encryption key is rejected (fail closed) instead of silently
-  falling back to plaintext.
-- The workspace declares `rust-version = "1.99.0"`.
+## 0.7.21 (daemon 0.1.41)
+
+- **Cross-platform control surface**: added the `sotf-ctl` CLI and the
+  `sotf-tray` native system tray + on-demand GPUI configuration window for
+  Linux (`ksni` StatusNotifierItem + GPUI) and Windows (Win32 tray + GPUI).
+- **Isolated external plugins on all 3 platforms**: bundled
+  `sotf-external-plugin-worker` (CLAP/VST3 on Linux & Windows; CLAP/VST3/AU on
+  macOS) together with `sotf-macos-sandbox-helper` (macOS) and
+  `sotf-windows-sandbox-launcher` (Windows AppContainer). On macOS, replaced
+  `codesign --deep` with inside-out signing and fail-closed verification so
+  only `sotf-external-plugin-worker` carries `disable-library-validation`.
+- **Windows IPC, hot-plug & Microsoft Store MSIX**: switched Windows daemon
+  IPC from loopback TCP to `PrivateAcl`-protected Windows Named Pipes
+  (`\\.\pipe\sotf-<sid>-daemon`, `PIPE_REJECT_REMOTE_CLIENTS`,
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`), added persisted `capture_device` selection
+  (`list_capture_devices` / `set_capture_device`), added WASAPI
+  `IMMNotificationClient` device hot-plug notifications, fixed open-handle
+  atomic renames, and added Microsoft Store MSIX packaging
+  (`builds/windows/AppxManifest.xml`, `scripts/build-windows-msix.ps1`).
+- **macOS packaging & HAL security**: enforced macOS 15.0+ in the installer,
+  removed `/usr/bin/python3` from `.pkg` scripts in favor of native `sotf-ctl`,
+  fixed ARM64 portability (`target-cpu=apple-m1`), hardened HAL encryption key
+  reloading (inode/device/mtime checks, zero-key rejection, fail-closed console
+  user check, scrubbed logs), and fixed `uninstall-sotf.sh` `launchctl bootout`
+  ordering and artifact cleanup.
+- **Linux PipeWire & packaging**: added `NODE_LATENCY`, `param_changed` format
+  tracking, distinct >8ch SPA AUX positions, dynamic runtime `sotf-virtual`
+  sink creation, automatic `cpal` fallback on non-PipeWire desktops, hardened
+  `sotf-daemon.service`, `.deb` postinst/prerm + XDG autostart for `sotf-tray`,
+  and cosign support for `.deb` and `SHA256SUMS`.
+- **Core daemon & toolchain**: surfaced `NullDriver` as capture-unavailable,
+  migrated capture queue to `rtrb` SPSC ring with drop-block overflow policy,
+  hardened `plugin_sandbox_grants.json` and socket directory validation, and
+  updated Rust toolchain floor to `1.100.0` (`1.100.1` in Docker builders).
 
 ## 0.7.20 (daemon 0.1.40)
 

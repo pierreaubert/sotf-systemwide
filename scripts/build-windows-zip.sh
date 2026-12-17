@@ -61,6 +61,33 @@ trap 'rm -rf "$STAGING_DIR"' EXIT
 
 cp "$EXE_PATH" "$STAGING_DIR/sotf-daemon.exe"
 
+EXE_DIR="$(dirname "$EXE_PATH")"
+ZIP_ENTRIES=(sotf-daemon.exe README.txt)
+if [ -f "$EXE_DIR/sotf-ctl.exe" ]; then
+    cp "$EXE_DIR/sotf-ctl.exe" "$STAGING_DIR/sotf-ctl.exe"
+    ZIP_ENTRIES+=(sotf-ctl.exe)
+fi
+if [ -f "$EXE_DIR/sotf-tray.exe" ]; then
+    cp "$EXE_DIR/sotf-tray.exe" "$STAGING_DIR/sotf-tray.exe"
+    ZIP_ENTRIES+=(sotf-tray.exe)
+fi
+if [ -f "$EXE_DIR/sotf-external-plugin-worker.exe" ]; then
+    cp "$EXE_DIR/sotf-external-plugin-worker.exe" "$STAGING_DIR/sotf-external-plugin-worker.exe"
+    ZIP_ENTRIES+=(sotf-external-plugin-worker.exe)
+fi
+if [ -f "$EXE_DIR/sotf-windows-sandbox-launcher.exe" ]; then
+    cp "$EXE_DIR/sotf-windows-sandbox-launcher.exe" "$STAGING_DIR/sotf-windows-sandbox-launcher.exe"
+    ZIP_ENTRIES+=(sotf-windows-sandbox-launcher.exe)
+fi
+
+if [ -f "$PROJECT_ROOT/../sotf-daw/scripts/lib/nnnoiseless_model_notices.sh" ]; then
+    # shellcheck source=/dev/null
+    source "$PROJECT_ROOT/../sotf-daw/scripts/lib/nnnoiseless_model_notices.sh"
+    mkdir -p "$STAGING_DIR/notices"
+    stage_nnnoiseless_model_notices "$PROJECT_ROOT/../sotf-daw" "$STAGING_DIR/notices"
+    ZIP_ENTRIES+=(notices)
+fi
+
 cat > "$STAGING_DIR/README.txt" << EOF
 SotF Systemwide v${VERSION} (Windows ${ARCH})
 =========================================
@@ -70,16 +97,19 @@ System-wide audio capture, plugin-chain processing, and hardware output.
 Included
 --------
 - sotf-daemon.exe : background daemon (cpal/WASAPI capture, JSON IPC over
-  loopback TCP with a per-user port file)
+  a per-user PrivateAcl-protected Windows Named Pipe)
+- sotf-tray.exe   : system tray icon and GPUI configuration window
+- sotf-ctl.exe    : CLI to inspect and control sotf-daemon (status, devices,
+  capture-devices, set-device, set-capture-device, volume, profiles, shutdown)
 
 Running
 -------
 Run sotf-daemon.exe from a terminal. It keeps running until Ctrl-C.
 Route your source apps to a virtual cable and set SOTF_CAPTURE_DEVICE to
 the full name of its recording endpoint before starting the daemon. Send
-processed audio to a separate playback device. With no selected endpoint,
-capture stays inactive. Set SOTF_SYSTEMWIDE_DRIVER=null for the
-status-only fallback driver.
+processed audio to a separate playback device using sotf-ctl set-device.
+With no selected endpoint, capture stays inactive. Set
+SOTF_SYSTEMWIDE_DRIVER=null for the status-only fallback driver.
 
 Requirements
 ------------
@@ -89,6 +119,6 @@ EOF
 
 ZIP_PATH="$DIST_DIR/${DIST_NAME}.zip"
 rm -f "$ZIP_PATH"
-(cd "$STAGING_DIR" && zip -q -9 "$ZIP_PATH" sotf-daemon.exe README.txt)
+(cd "$STAGING_DIR" && zip -q -r -9 "$ZIP_PATH" "${ZIP_ENTRIES[@]}")
 
 sotf_log_success "Distribution created: $ZIP_PATH"

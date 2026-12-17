@@ -2710,7 +2710,32 @@ final class HALDriverTests {
         }
         manager.reloadFromCurrentEnvironment()
         let expected = AudioCipher(keyBytes: key).getFingerprint()
-        return manager.getFingerprint() == expected && manager.getFingerprint() == expected && expected.count == 8
+        guard manager.getFingerprint() == expected, expected.count == 8 else { return false }
+
+        // Atomic replacement (new inode, possibly same coarse mtime) must trigger reload.
+        let rotatedKey = (0..<32).map { UInt8(255 - $0) }
+        let tempPath = root.appendingPathComponent(".session.key.tmp").path
+        do {
+            try Data(rotatedKey).write(to: URL(fileURLWithPath: tempPath))
+            chmod(tempPath, 0o600)
+            guard rename(tempPath, path) == 0 else { return false }
+        } catch { return false }
+        guard manager.checkAndReload(),
+              manager.getFingerprint() == AudioCipher(keyBytes: rotatedKey).getFingerprint() else {
+            return false
+        }
+
+        // All-zero key must fail closed.
+        let zeroKey = [UInt8](repeating: 0, count: 32)
+        do {
+            try Data(zeroKey).write(to: URL(fileURLWithPath: tempPath))
+            chmod(tempPath, 0o600)
+            guard rename(tempPath, path) == 0 else { return false }
+        } catch { return false }
+        guard manager.checkAndReload(), manager.getCipher() == nil else {
+            return false
+        }
+        return true
     }
 }
 

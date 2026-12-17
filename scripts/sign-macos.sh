@@ -156,6 +156,19 @@ verify_payload_signatures() {
             log_error "Hardened runtime not enabled: ${candidate#$root_dir/}"
             failures=$((failures + 1))
         fi
+        local ent
+        ent=$(codesign -d --entitlements :- "$candidate" 2>/dev/null || true)
+        if [ "${candidate##*/}" = sotf-external-plugin-worker ]; then
+            if ! grep -q "com.apple.security.cs.disable-library-validation" <<< "$ent"; then
+                log_error "Missing disable-library-validation entitlement on worker: ${candidate#$root_dir/}"
+                failures=$((failures + 1))
+            fi
+        else
+            if grep -q "com.apple.security.cs.disable-library-validation" <<< "$ent"; then
+                log_error "Unexpected disable-library-validation entitlement on non-worker: ${candidate#$root_dir/}"
+                failures=$((failures + 1))
+            fi
+        fi
     done < <(find "$root_dir" -type f -print0)
     [ "$failures" -eq 0 ]
 }
@@ -359,10 +372,11 @@ notarize_file() {
 
     log_info "Submitting for notarization: $(basename "$file_path")"
 
+    local profile="${NOTARIZATION_PROFILE:-autoeq-notarization}"
     local submission_output
     submission_output=$(xcrun notarytool submit "$file_path" \
         --apple-id "$APPLE_ID" \
-        --keychain-profile "autoeq-notarization" \
+        --keychain-profile "$profile" \
         --wait 2>&1)
 
     echo "$submission_output"
@@ -380,7 +394,7 @@ notarize_file() {
         submission_id=$(echo "$submission_output" | grep -o 'id: [a-f0-9-]*' | head -1 | cut -d' ' -f2)
         if [ -n "$submission_id" ]; then
             log_info "To get detailed logs, run:"
-            log_info "  xcrun notarytool log $submission_id --apple-id $APPLE_ID --keychain-profile autoeq-notarization"
+            log_info "  xcrun notarytool log $submission_id --apple-id $APPLE_ID --keychain-profile $profile"
         fi
         exit 1
     fi

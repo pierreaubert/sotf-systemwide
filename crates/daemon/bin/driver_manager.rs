@@ -212,10 +212,63 @@ impl DriverManager {
     ) -> Option<(f32, bool, u32)> {
         self.driver.patch_output_volume(volume, muted)
     }
+
+    /// Replace the active capture driver with one targeting `capture_device`
+    /// (`None` reverts to the platform default / inactive state).
+    pub fn set_capture_device(
+        &mut self,
+        capture_device: Option<&str>,
+    ) -> Result<DriverStatus, DriverError> {
+        if self.lab_backend {
+            return Err(DriverError::not_available(
+                "Lab backend does not support switching physical capture devices",
+            ));
+        }
+
+        let choice = std::env::var(DRIVER_OVERRIDE_ENV).ok();
+        let choice_lc = choice
+            .as_deref()
+            .map(|value| value.trim().to_ascii_lowercase());
+        if matches!(choice_lc.as_deref(), Some("null")) {
+            return Err(DriverError::not_available(
+                "NullDriver is forced via SOTF_SYSTEMWIDE_DRIVER=null",
+            ));
+        }
+
+        #[cfg(all(target_os = "macos", feature = "hal"))]
+        if !matches!(choice_lc.as_deref(), Some("cpal")) {
+            return Err(DriverError::not_available(
+                "macOS CoreAudio HAL driver captures system audio directly via the SotF Virtual Audio device",
+            ));
+        }
+
+        let prev_status = self.driver.status();
+        let new_driver = create_platform_driver_with_capture(choice.as_deref(), capture_device);
+
+        self.shutdown();
+        self.driver = new_driver;
+        if prev_status.sample_rate > 0 || prev_status.channel_count > 0 {
+            let _ = self.driver.request_config(DriverConfig::new(
+                prev_status.sample_rate,
+                prev_status.buffer_frames,
+                prev_status.channel_count,
+            ));
+        }
+        self.driver.initialize()?;
+        Ok(self.driver.status())
+    }
 }
 
 /// Create the appropriate platform audio driver.
 fn create_platform_driver_for_choice(choice: Option<&str>) -> Box<dyn AudioDriver> {
+    let capture_device = crate::configured::configured_capture_device();
+    create_platform_driver_with_capture(choice, capture_device.as_deref())
+}
+
+fn create_platform_driver_with_capture(
+    choice: Option<&str>,
+    capture_device: Option<&str>,
+) -> Box<dyn AudioDriver> {
     match choice.map(|value| value.trim().to_ascii_lowercase()) {
         Some(choice) if choice == "fake" || choice == "lab" => {
             log::info!("[DriverManager] Using systemwide lab fake driver");
@@ -230,14 +283,26 @@ fn create_platform_driver_for_choice(choice: Option<&str>) -> Box<dyn AudioDrive
         }
         Some(choice) if choice == "cpal" => {
             log::info!("[DriverManager] Forcing cpal capture driver via {DRIVER_OVERRIDE_ENV}");
-            return Box::new(CpalCaptureDriver::new());
+            #[cfg(target_os = "windows")]
+            return Box::new(CpalCaptureDriver::with_selection(
+                crate::cpal_capture::windows_capture_selection(capture_device),
+            ));
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = capture_device;
+                return Box::new(CpalCaptureDriver::new());
+            }
         }
         #[cfg(all(target_os = "linux", target_env = "gnu", feature = "pipewire-io"))]
         Some(choice) if choice == "pipewire" => {
             log::info!(
                 "[DriverManager] Forcing native PipeWire capture driver via {DRIVER_OVERRIDE_ENV}"
             );
-            return Box::new(crate::pipewire_capture::PipeWireCaptureDriver::new());
+            return Box::new(
+                crate::pipewire_capture::PipeWireCaptureDriver::with_capture_device(
+                    capture_device.map(str::to_owned),
+                ),
+            );
         }
         Some(choice) if !choice.is_empty() => {
             log::warn!(
@@ -251,18 +316,31 @@ fn create_platform_driver_for_choice(choice: Option<&str>) -> Box<dyn AudioDrive
 
     #[cfg(all(target_os = "macos", feature = "hal"))]
     {
+        let _ = capture_device;
         log::info!("[DriverManager] Creating macOS HAL driver");
         return Box::new(driver_hal::HalDriver::new());
     }
 
     // Linux: the native PipeWire driver captures the SotF Virtual
     // sink's monitor directly (the only way to tap the system mix;
-    // through ALSA the default input is a microphone). It degrades
-    // to inactive when PipeWire or the sink is unavailable.
+    // through ALSA the default input is a microphone). On non-PipeWire
+    // desktops (e.g. legacy PulseAudio without a PipeWire socket), fall
+    // back to the cpal capture selector automatically.
     #[cfg(all(target_os = "linux", target_env = "gnu", feature = "pipewire-io"))]
     {
-        log::info!("[DriverManager] Creating native PipeWire capture driver");
-        return Box::new(crate::pipewire_capture::PipeWireCaptureDriver::new());
+        if pipewire_socket_available() {
+            log::info!("[DriverManager] Creating native PipeWire capture driver");
+            return Box::new(
+                crate::pipewire_capture::PipeWireCaptureDriver::with_capture_device(
+                    capture_device.map(str::to_owned),
+                ),
+            );
+        }
+        let selection = resolve_linux_capture_selection(capture_device);
+        log::info!(
+            "[DriverManager] PipeWire socket not detected; falling back to cpal capture driver (selection: {selection:?})"
+        );
+        return Box::new(CpalCaptureDriver::with_selection(selection));
     }
 
     // Linux without the native backend: resolve a system-audio
@@ -276,7 +354,7 @@ fn create_platform_driver_for_choice(choice: Option<&str>) -> Box<dyn AudioDrive
         any(not(target_env = "gnu"), not(feature = "pipewire-io"))
     ))]
     {
-        let selection = resolve_linux_capture_selection();
+        let selection = resolve_linux_capture_selection(capture_device);
         log::info!("[DriverManager] Creating cpal capture driver (selection: {selection:?})");
         return Box::new(CpalCaptureDriver::with_selection(selection));
     }
@@ -286,12 +364,14 @@ fn create_platform_driver_for_choice(choice: Option<&str>) -> Box<dyn AudioDrive
     // device exists, so headless machines keep status-only behavior.
     #[cfg(target_os = "windows")]
     {
-        log::info!("[DriverManager] Creating cpal capture driver");
-        return Box::new(CpalCaptureDriver::new());
+        let selection = crate::cpal_capture::windows_capture_selection(capture_device);
+        log::info!("[DriverManager] Creating cpal capture driver (selection: {selection:?})");
+        return Box::new(CpalCaptureDriver::with_selection(selection));
     }
 
     #[allow(unreachable_code)]
     {
+        let _ = capture_device;
         // NullDriver::initialize() errors with NotAvailable; surface that
         // instead of letting the daemon look like a working capture driver.
         log::warn!(
@@ -300,6 +380,26 @@ fn create_platform_driver_for_choice(choice: Option<&str>) -> Box<dyn AudioDrive
         );
         Box::new(driver_common::NullDriver::new())
     }
+}
+
+/// Check whether a PipeWire daemon socket is present in this session.
+///
+/// Used to choose native PipeWire capture on PipeWire desktops while falling
+/// back cleanly to `cpal` on legacy PulseAudio-only desktops.
+#[cfg(all(target_os = "linux", target_env = "gnu", feature = "pipewire-io"))]
+fn pipewire_socket_available() -> bool {
+    if std::env::var_os("PIPEWIRE_REMOTE").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    let runtime_dir = std::env::var_os("PIPEWIRE_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let uid = unsafe { libc::geteuid() };
+            std::path::PathBuf::from(format!("/run/user/{uid}"))
+        });
+    runtime_dir.join("pipewire-0").exists()
 }
 
 /// Opt-in for capturing a physical microphone as the systemwide
@@ -369,8 +469,7 @@ fn pick_capture_candidate(
 }
 
 #[cfg(target_os = "linux")]
-fn resolve_linux_capture_selection() -> CaptureSelection {
-    let explicit = std::env::var(crate::cpal_capture::CAPTURE_DEVICE_ENV).ok();
+fn resolve_linux_capture_selection(explicit: Option<&str>) -> CaptureSelection {
     let allow_mic = std::env::var(ALLOW_MIC_CAPTURE_ENV).is_ok_and(|value| value == "1");
     match sotf_audio::devices::list_input_devices() {
         Ok(inputs) => {
@@ -385,7 +484,7 @@ fn resolve_linux_capture_selection() -> CaptureSelection {
                         )
                     })
                     .collect();
-            pick_capture_candidate(&candidates, explicit.as_deref(), allow_mic)
+            pick_capture_candidate(&candidates, explicit, allow_mic)
         }
         Err(error) => {
             log::warn!("[DriverManager] Capture device enumeration failed: {error}");

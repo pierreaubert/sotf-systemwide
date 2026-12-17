@@ -154,7 +154,10 @@ INSTALLER_DEVELOPER_ID=""
 APPLE_ID=""
 NOTARIZATION_PROFILE="autoeq-notarization"
 
-# --- Windows signing (reserved; not wired into the gnullvm zip flow) ---
+# --- Linux signing (only used with --sign; leave COSIGN_KEY empty for keyless OIDC) ---
+COSIGN_KEY=""
+
+# --- Windows signing (Store MSIX is signed by Microsoft; reserved for optional local testing) ---
 WINDOWS_CERT_FILE=""
 WINDOWS_CERT_PASSWORD=""
 WINDOWS_TIMESTAMP_URL="http://timestamp.digicert.com"
@@ -340,6 +343,21 @@ preflight() {
         failed=true
     fi
 
+    if ! $DRY_RUN; then
+        if command -v cargo-audit >/dev/null 2>&1 || cargo audit --version >/dev/null 2>&1; then
+            if (cd "$PROJECT_ROOT" && cargo audit >/dev/null 2>&1); then
+                sotf_log_success "cargo audit: no known security advisories"
+            elif [ "${SOTF_STRICT_AUDIT:-0}" = "1" ]; then
+                sotf_log_error "cargo audit reported security advisories (SOTF_STRICT_AUDIT=1)"
+                failed=true
+            else
+                sotf_log_warning "cargo audit reported advisories (run 'cargo audit' to inspect; set SOTF_STRICT_AUDIT=1 to enforce)"
+            fi
+        else
+            sotf_log_warning "cargo-audit not installed; skipping dependency advisory preflight (install with: cargo install cargo-audit)"
+        fi
+    fi
+
     if $failed; then
         sotf_log_error "Preflight failed; fix the above and re-run"
         exit 1
@@ -439,9 +457,21 @@ verify_linux_artifact_floors() {
         record_result "FAIL Linux artifact floors (checker missing)"
         return 1
     fi
-    local linux_artifacts=() artifact
+    local linux_artifacts=() arm64_rel=() x86_rel=() artifact
     while IFS= read -r artifact; do
-        case "$artifact" in *linux*|*.deb) linux_artifacts+=("$DIST_DIR/$artifact") ;; esac
+        case "$artifact" in
+            *linux-arm64*|*_arm64.deb)
+                linux_artifacts+=("$DIST_DIR/$artifact")
+                arm64_rel+=("sotf-systemwide/dist/$artifact")
+                ;;
+            *linux-x86_64*|*_amd64.deb)
+                linux_artifacts+=("$DIST_DIR/$artifact")
+                x86_rel+=("sotf-systemwide/dist/$artifact")
+                ;;
+            *linux*|*.deb)
+                linux_artifacts+=("$DIST_DIR/$artifact")
+                ;;
+        esac
     done <<EOF
 $(expected_artifacts)
 EOF
@@ -450,6 +480,35 @@ EOF
         record_result "FAIL Linux artifact floors (none expected)"
         return 1
     fi
+
+    if [ "$(uname -s)" = "Darwin" ]; then
+        # GNU objdump, dpkg-deb, and AppImage --appimage-extract require Linux
+        # matching each artifact's ELF architecture.
+        if [ "${#arm64_rel[@]}" -gt 0 ]; then
+            if ! docker run --rm --platform linux/arm64 \
+                -v "$AGGREGATE_ROOT":/workspace:ro \
+                -w /workspace \
+                sotf-systemwide-linux-arm64 \
+                ./scripts/check-linux-artifact.sh "${arm64_rel[@]}"; then
+                record_result "FAIL Linux artifact floors (arm64)"
+                return 1
+            fi
+        fi
+        if [ "${#x86_rel[@]}" -gt 0 ]; then
+            local remote_args=""
+            local rel
+            for rel in "${x86_rel[@]}"; do
+                remote_args+=" '$rel'"
+            done
+            if ! ssh_cmd "docker run --rm --platform linux/amd64 -v '$REMOTE_DIR':/workspace:ro -w /workspace sotf-systemwide-linux-x86 ./scripts/check-linux-artifact.sh$remote_args"; then
+                record_result "FAIL Linux artifact floors (x86_64)"
+                return 1
+            fi
+        fi
+        record_result "PASS Linux artifact floors"
+        return 0
+    fi
+
     if ! "$checker" "${linux_artifacts[@]}"; then
         record_result "FAIL Linux artifact floors"
         return 1
@@ -484,6 +543,9 @@ EOF
     fi
     if $DRY_RUN; then
         log_dry "shasum -a 256 (expected artifacts) > dist/SHA256SUMS-$VERSION.txt"
+        if $SIGN; then
+            log_dry "$SCRIPT_DIR/sign-linux.sh (Linux artifacts + SHA256SUMS-$VERSION.txt)"
+        fi
         return 0
     fi
 
@@ -492,6 +554,19 @@ EOF
     # shellcheck disable=SC2086
     (cd "$DIST_DIR" && expected_artifacts | xargs $shasum_cmd > "SHA256SUMS-$VERSION.txt")
     sotf_log_success "Checksums: dist/SHA256SUMS-$VERSION.txt"
+
+    if $SIGN && [ "${SOTF_SKIP_LINUX_SIGN:-0}" != "1" ]; then
+        local sign_linux_args=()
+        if [ -n "${COSIGN_KEY:-}" ]; then
+            sign_linux_args+=(--key "$COSIGN_KEY")
+        fi
+        if "$SCRIPT_DIR/sign-linux.sh" ${sign_linux_args[@]+"${sign_linux_args[@]}"}; then
+            record_result "PASS Linux + SHA256SUMS cosign signatures"
+        else
+            record_result "FAIL Linux + SHA256SUMS cosign signatures"
+            return 1
+        fi
+    fi
 }
 
 print_summary() {

@@ -31,6 +31,13 @@ pub(super) enum Command {
     ListDevices,
     #[serde(rename = "set_device")]
     SetDevice { device: String },
+    #[serde(rename = "list_capture_devices")]
+    ListCaptureDevices,
+    #[serde(rename = "set_capture_device")]
+    SetCaptureDevice {
+        #[serde(default)]
+        device: Option<String>,
+    },
     /// Apply one daemon-owned Systemwide configuration transaction.
     ///
     /// Every field is a patch: omitted values are resolved from the current
@@ -186,6 +193,7 @@ impl Command {
                 | Command::Stop
                 | Command::Seek { .. }
                 | Command::SetDevice { .. }
+                | Command::SetCaptureDevice { .. }
                 | Command::ApplyConfiguration { .. }
                 | Command::LoadPlugins { .. }
                 | Command::LoadPluginArtifact { .. }
@@ -252,6 +260,8 @@ impl Command {
             Command::SetVolume { .. } => "set_volume",
             Command::ListDevices => "list_devices",
             Command::SetDevice { .. } => "set_device",
+            Command::ListCaptureDevices => "list_capture_devices",
+            Command::SetCaptureDevice { .. } => "set_capture_device",
             Command::ApplyConfiguration { .. } => "apply_configuration",
             Command::LoadPlugins { .. } => "load_plugins",
             Command::LoadPluginArtifact { .. } => "load_plugin_artifact",

@@ -9,8 +9,8 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{NonNull, null_mut};
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
-    LocalFree,
+    ERROR_ALREADY_EXISTS, ERROR_PATH_NOT_FOUND, GENERIC_READ, GENERIC_WRITE, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -25,8 +25,8 @@ use windows_sys::Win32::Security::{
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
-    WRITE_DAC,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_ALWAYS,
+    READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -46,7 +46,7 @@ fn denied(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
-fn current_sid() -> io::Result<String> {
+pub(super) fn current_sid() -> io::Result<String> {
     let mut token = null_mut();
     // SAFETY: valid process pseudo-handle and writable output handle.
     if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
@@ -132,6 +132,18 @@ impl PrivateAcl {
         Ok(Self(LocalAllocation(NonNull::new(descriptor).ok_or_else(
             || denied("Missing private security descriptor"),
         )?)))
+    }
+
+    /// Return `SECURITY_ATTRIBUTES` borrowing this descriptor (non-inheritable).
+    ///
+    /// The returned struct borrows `self`'s owned descriptor; callers must keep
+    /// `self` alive for the duration of the Win32 call that consumes it.
+    pub(super) fn security_attributes(&self) -> SECURITY_ATTRIBUTES {
+        SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: self.0.0.as_ptr(),
+            bInheritHandle: 0,
+        }
     }
 
     fn owner(&self) -> io::Result<PSID> {
@@ -243,12 +255,12 @@ impl PrivateAcl {
         Ok(directory)
     }
 
-    fn descriptor(file: &File) -> io::Result<LocalAllocation> {
+    fn descriptor_for_handle(handle: HANDLE) -> io::Result<LocalAllocation> {
         let mut descriptor = null_mut();
-        // SAFETY: file handle is live and descriptor output is writable.
+        // SAFETY: handle is live and descriptor output is writable.
         let error = unsafe {
             GetSecurityInfo(
-                file.as_raw_handle(),
+                handle,
                 SE_FILE_OBJECT,
                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 null_mut(),
@@ -266,8 +278,12 @@ impl PrivateAcl {
         ))
     }
 
-    fn check_owner(&self, file: &File) -> io::Result<()> {
-        let descriptor = Self::descriptor(file)?;
+    fn descriptor(file: &File) -> io::Result<LocalAllocation> {
+        Self::descriptor_for_handle(file.as_raw_handle())
+    }
+
+    pub(super) fn check_owner_handle(&self, handle: HANDLE) -> io::Result<()> {
+        let descriptor = Self::descriptor_for_handle(handle)?;
         let mut owner = null_mut();
         let mut defaulted = 0;
         // SAFETY: both security descriptors are live and owner outputs valid.
@@ -279,6 +295,58 @@ impl PrivateAcl {
             return Err(denied("IPC object is not owned by the daemon account"));
         }
         Ok(())
+    }
+
+    fn check_owner(&self, file: &File) -> io::Result<()> {
+        self.check_owner_handle(file.as_raw_handle())
+    }
+
+    /// Verify that `path` is a regular, non-reparse file owned by the current
+    /// user SID (inherited DACLs permitted, for user-supplied audio/config files).
+    pub(super) fn verify_owned_regular_file(&self, path: &Path) -> io::Result<()> {
+        let file = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | READ_CONTROL)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(denied("file must be a regular non-reparse file"));
+        }
+        self.check_owner(&file)
+    }
+
+    /// Open or create a private owner-only lock file without following reparse points.
+    pub(super) fn open_private_lock_file(&self, path: &Path) -> io::Result<File> {
+        let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if name.contains(&0) {
+            return Err(denied("lock file path contains NUL"));
+        }
+        name.push(0);
+        let attributes = self.security_attributes();
+        // SAFETY: path and descriptor live through this synchronous call.
+        let handle = unsafe {
+            CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                &attributes,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: successful CreateFileW transfers an owned handle.
+        let file = unsafe { File::from_raw_handle(handle) };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(denied("ownership lock must be a regular non-reparse file"));
+        }
+        self.validate(&file)?;
+        Ok(file)
     }
 
     /// Refuse inherited, null, foreign-owner or additional-account permissions.

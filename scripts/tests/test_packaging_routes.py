@@ -73,21 +73,21 @@ class PackagingRouteTests(unittest.TestCase):
 
     def test_systemwide_linux_gate_builds_with_the_full_sibling_tree(self) -> None:
         recipe = (ROOT / "sotf-systemwide/builds/systemwide.just").read_text()
-        dockerfile = (ROOT / "sotf/builds/systemwide/Dockerfile.test-linux-arm64").read_text()
+        dockerfile = (ROOT / "sotf-systemwide/builds/systemwide/Dockerfile.test-linux-arm64").read_text()
 
         recipe_cwd = ROOT / "sotf-systemwide"
         mounted_root = (recipe_cwd / "..").resolve()
-        docker_context = (recipe_cwd / "..").resolve()
-        dockerfile_path = (recipe_cwd / "../sotf/builds/systemwide/Dockerfile.test-linux-arm64").resolve()
+        docker_context = (recipe_cwd / "builds/systemwide").resolve()
+        dockerfile_path = (recipe_cwd / "builds/systemwide/Dockerfile.test-linux-arm64").resolve()
 
         self.assertIn("project_root=$(cd .. && pwd -P)", recipe)
-        self.assertIn("--file ../sotf/builds/systemwide/Dockerfile.test-linux-arm64", recipe)
-        self.assertIn("\n\t\t..\n", recipe)
+        self.assertIn("--file builds/systemwide/Dockerfile.test-linux-arm64", recipe)
+        self.assertIn("\n\t\tbuilds/systemwide\n", recipe)
         self.assertIn('"$project_root:/workspace:ro"', recipe)
         self.assertIn("--workdir /workspace/sotf-systemwide", recipe)
         self.assertEqual(mounted_root, ROOT.resolve())
-        self.assertEqual(docker_context, ROOT.resolve())
-        self.assertEqual(dockerfile_path, ROOT / "sotf/builds/systemwide/Dockerfile.test-linux-arm64")
+        self.assertEqual(docker_context, ROOT / "sotf-systemwide/builds/systemwide")
+        self.assertEqual(dockerfile_path, ROOT / "sotf-systemwide/builds/systemwide/Dockerfile.test-linux-arm64")
         # Follow actual local path dependencies. GPUI is a Git dependency in
         # the current manifests and does not require a sibling checkout.
         siblings = {"sotf", "sotf-daw", "sotf-systemwide"}
@@ -102,7 +102,11 @@ class PackagingRouteTests(unittest.TestCase):
         self.assertIn("libspa-0.2-dev", dockerfile)
         version = re.search(r"(?m)^ENV RUSTUP_TOOLCHAIN=(\d+\.\d+\.\d+)\s*$", dockerfile)
         self.assertIsNotNone(version)
-        self.assertIn(f"--default-toolchain {version.group(1)}", dockerfile)
+        base = re.search(r"(?m)^FROM .*rust:([\d.]+)-", dockerfile)
+        if base:
+            self.assertEqual(version.group(1), base.group(1))
+        else:
+            self.assertIn(f"--default-toolchain {version.group(1)}", dockerfile)
 
 
 if __name__ == "__main__":
