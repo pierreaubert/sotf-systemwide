@@ -624,14 +624,19 @@ pub(super) const MIN_BUFFER_FRAMES: u32 = 64;
 pub(super) const MAX_BUFFER_FRAMES: u32 = 4096;
 
 /// Scale a frame count across a sample-rate change so the *block duration*
-/// stays constant.
+/// stays as close to constant as possible while landing on a standard
+/// power-of-two buffer size (`64..=4096`).
 ///
 /// Buffer frames are meaningless without the rate: 512 frames is 10.67 ms at
 /// 48 kHz but only 5.33 ms at 96 kHz. A rate-only change that keeps the
 /// frame count doubles the callback and plugin invocations and halves every
-/// time-based headroom, which showed up as scratchy noise at 96 kHz. Returns
-/// the clamped 64..=4096 frame count for `to_rate`; `from_rate == 0` means
-/// "unknown", in which case the frame count is kept unchanged.
+/// time-based headroom, which showed up as scratchy noise at 96 kHz.
+/// Snapping to the nearest power of two in log2 space keeps switches between
+/// the 44.1 kHz and 48 kHz families symmetric (no rounding drift such as
+/// `512 -> 470 -> 1023 -> 1115` or awkward non-power-of-two quanta like `70`
+/// that cause CoreAudio underruns and fall outside standard UI buffer menus).
+/// `from_rate == 0` means "unknown", in which case the frame count is kept
+/// unchanged (clamped to `64..=4096`).
 pub(super) fn scaled_buffer_frames_for_rate_change(
     from_rate: u32,
     to_rate: u32,
@@ -640,8 +645,14 @@ pub(super) fn scaled_buffer_frames_for_rate_change(
     if from_rate == 0 || frames == 0 {
         return frames.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES);
     }
-    let scaled = ((f64::from(frames) * f64::from(to_rate) / f64::from(from_rate)).round()) as u32;
-    scaled.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES)
+    if from_rate == to_rate {
+        return frames.clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES);
+    }
+    let exact = f64::from(frames) * f64::from(to_rate) / f64::from(from_rate);
+    let min_exp = f64::from(MIN_BUFFER_FRAMES.trailing_zeros());
+    let max_exp = f64::from(MAX_BUFFER_FRAMES.trailing_zeros());
+    let exp = exact.log2().round().clamp(min_exp, max_exp) as u32;
+    (1u32 << exp).clamp(MIN_BUFFER_FRAMES, MAX_BUFFER_FRAMES)
 }
 
 fn output_identifier_is_enumerated(devices: &[Value], identifier: &str) -> bool {
@@ -1147,14 +1158,36 @@ mod tests {
             scaled_buffer_frames_for_rate_change(48_000, 48_000, 512),
             512
         );
-        // Non-integer ratios round to nearest; bounds clamp huge swings.
+        // Cross-family switches (44.1 kHz <-> 48 kHz) snap to the nearest
+        // power-of-two in log2 space so repeated switches never drift to odd
+        // frame counts like 70, 470, 1023, or 1115.
         assert_eq!(
             scaled_buffer_frames_for_rate_change(44_100, 96_000, 512),
-            1115
+            1024
+        );
+        assert_eq!(
+            scaled_buffer_frames_for_rate_change(96_000, 44_100, 1024),
+            512
+        );
+        assert_eq!(
+            scaled_buffer_frames_for_rate_change(48_000, 44_100, 512),
+            512
+        );
+        assert_eq!(
+            scaled_buffer_frames_for_rate_change(44_100, 48_000, 512),
+            512
+        );
+        assert_eq!(
+            scaled_buffer_frames_for_rate_change(88_200, 48_000, 128),
+            64
         );
         assert_eq!(
             scaled_buffer_frames_for_rate_change(48_000, 192_000, 4096),
             4096
+        );
+        assert_eq!(
+            scaled_buffer_frames_for_rate_change(192_000, 44_100, 128),
+            64
         );
         // Unknown current rate keeps the frame count, never zero.
         assert_eq!(scaled_buffer_frames_for_rate_change(0, 96_000, 512), 512);

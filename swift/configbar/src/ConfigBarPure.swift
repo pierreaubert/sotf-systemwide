@@ -960,3 +960,48 @@ public enum ConfigBarMatrixParameters {
         16: [("Front", [0, 1, 2, 3]), ("Center", [4]), ("LFE", [5]), ("Side", [6, 7]), ("Rear", [8, 9]), ("Top Front", [10, 11]), ("Top Mid", [12, 13]), ("Top Rear", [14, 15])],
     ]
 }
+
+/// Pure buffer-frame picker policy. Standard options span the daemon's full
+/// supported power-of-two range (`64..=4096`), and any non-standard active
+/// value reported by CoreAudio or the daemon is inserted in sorted order so
+/// the SwiftUI menu `Picker` can never render blank for an untagged selection.
+public enum ConfigBarBufferFrames {
+    public static let standardOptions: [UInt32] = [64, 128, 256, 512, 1024, 2048, 4096]
+
+    public static func options(including selected: UInt32) -> [UInt32] {
+        guard selected > 0, !standardOptions.contains(selected) else {
+            return standardOptions
+        }
+        return (standardOptions + [selected]).sorted()
+    }
+}
+
+/// Pure reconciliation policy for metering generation numbers. A metering
+/// response older than the UI's known pipeline generation is an in-flight
+/// stale sample and is ignored; a newer generation means the daemon moved
+/// forward (e.g., long-idle playback rebuild or external change), so the UI
+/// adopts the newer generation, triggers a status resync, and still renders
+/// the live meters instead of freezing them at zero.
+public enum ConfigBarMeteringGeneration {
+    public enum Decision: Equatable {
+        case accept
+        case ignoreStale
+        case adoptNewer(UInt64)
+    }
+
+    public static func evaluate(
+        meterGeneration: UInt64?,
+        knownGeneration: UInt64?
+    ) -> Decision {
+        guard let meterGeneration, let knownGeneration else {
+            return .accept
+        }
+        if meterGeneration < knownGeneration {
+            return .ignoreStale
+        }
+        if meterGeneration > knownGeneration {
+            return .adoptNewer(meterGeneration)
+        }
+        return .accept
+    }
+}

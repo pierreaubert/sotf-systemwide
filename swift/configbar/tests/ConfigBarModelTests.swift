@@ -945,4 +945,54 @@ final class ConfigBarModelTests: XCTestCase {
         let different: [String: Any] = ["nodes": [["id": 2, "gain": 2] as [String: Any]]]
         XCTAssertFalse(configBarGraphArtifactsEqual(lhs, different))
     }
+
+    func testBufferFramesOptionsCoverFullRangeAndAlwaysIncludeSelectedValue() {
+        XCTAssertEqual(
+            ConfigBarBufferFrames.standardOptions,
+            [64, 128, 256, 512, 1024, 2048, 4096]
+        )
+        XCTAssertEqual(
+            ConfigBarBufferFrames.options(including: 512),
+            ConfigBarBufferFrames.standardOptions
+        )
+        XCTAssertEqual(
+            ConfigBarBufferFrames.options(including: 64),
+            ConfigBarBufferFrames.standardOptions
+        )
+        XCTAssertEqual(
+            ConfigBarBufferFrames.options(including: 0),
+            ConfigBarBufferFrames.standardOptions
+        )
+        XCTAssertEqual(
+            ConfigBarBufferFrames.options(including: 70),
+            [64, 70, 128, 256, 512, 1024, 2048, 4096]
+        )
+        XCTAssertEqual(
+            ConfigBarBufferFrames.options(including: 470),
+            [64, 128, 256, 470, 512, 1024, 2048, 4096]
+        )
+    }
+
+    func testMeteringGenerationAdoptsNewerDaemonGenerationAndIgnoresStale() {
+        XCTAssertEqual(
+            ConfigBarMeteringGeneration.evaluate(meterGeneration: 5, knownGeneration: 5),
+            .accept
+        )
+        XCTAssertEqual(
+            ConfigBarMeteringGeneration.evaluate(meterGeneration: nil, knownGeneration: 5),
+            .accept
+        )
+        XCTAssertEqual(
+            ConfigBarMeteringGeneration.evaluate(meterGeneration: 5, knownGeneration: nil),
+            .accept
+        )
+        XCTAssertEqual(
+            ConfigBarMeteringGeneration.evaluate(meterGeneration: 4, knownGeneration: 5),
+            .ignoreStale
+        )
+        XCTAssertEqual(
+            ConfigBarMeteringGeneration.evaluate(meterGeneration: 6, knownGeneration: 5),
+            .adoptNewer(6)
+        )
+    }
 }

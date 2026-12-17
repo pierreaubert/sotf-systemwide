@@ -370,6 +370,19 @@ class AudioEngineClient {
         })
     }
 
+    /// Execute a multi-step mutating daemon transaction on the shared serial
+    /// mutation queue so rapid route/config switches run in strict FIFO order.
+    static func performMutation<Result>(
+        work: @escaping () -> Result,
+        completion: @escaping (Result) -> Void
+    ) {
+        ConfigBarAsyncOperation.perform(
+            on: mutationQueue,
+            work: work,
+            completion: completion
+        )
+    }
+
     struct Status {
         let generation: UInt64?
         let state: AudioState
@@ -1483,7 +1496,7 @@ private final class ConfigurationWindow: NSWindow {
             hasCommandModifier: modifiers == .command,
             charactersIgnoringModifiers: event.charactersIgnoringModifiers
         ) {
-            orderOut(nil)
+            close()
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -2461,7 +2474,9 @@ struct ConfigurationView: View {
             ? Self.fallbackSampleRateOptions
             : halConfig.supportedSampleRates
     }
-    let bufferFramesOptions: [UInt32] = [128, 256, 512, 1024, 2048]
+    var bufferFramesOptions: [UInt32] {
+        ConfigBarBufferFrames.options(including: selectedBufferFrames)
+    }
 
     private var selectedOutputDevice: AudioEngineClient.AudioDevice? {
         physicalOutputDevices.first { $0.name == selectedDevice }
@@ -2720,7 +2735,7 @@ struct ConfigurationView: View {
                                 halOutputChannels = requestedOutputChannels
                                 syncMeterArrays(outputChannels: requestedOutputChannels)
                             }
-                            let statusGeneration = beginDaemonMutation()
+                            _ = beginDaemonMutation()
                             deviceMutationGeneration &+= 1
                             let mutationGeneration = deviceMutationGeneration
                             deviceMutationInFlight = true
@@ -2729,14 +2744,17 @@ struct ConfigurationView: View {
                                 "output_channels": requestedOutputChannels,
                             ]
                             sendApplyConfiguration(fields) { response in
-                                guard mutationGeneration == deviceMutationGeneration,
-                                      acceptsStatusSnapshot(statusGeneration) else { return }
+                                guard mutationGeneration == deviceMutationGeneration else { return }
                                 deviceMutationInFlight = false
                                 adoptPipelineGeneration(from: response)
                                 if response?.success == true {
                                     lastConfirmedDevice = newDevice
                                     lastDaemonSelectedDevice = newDevice
                                     lastConfirmedOutputChannels = requestedOutputChannels
+                                    pluginRackRefreshToken += 1
+                                    refreshHalConfig()
+                                    refreshOutputProfiles()
+                                    updateDaemonStatus()
                                 } else {
                                     errorMessage = response?.error ?? "Failed to set output device: \(newDevice)"
                                     showingError = true
@@ -2816,15 +2834,14 @@ struct ConfigurationView: View {
                                     lastConfirmedVolume = newVolume
                                     return
                                 }
-                                let statusGeneration = beginDaemonMutation()
+                                _ = beginDaemonMutation()
                                 volumeMutationGeneration &+= 1
                                 let generation = volumeMutationGeneration
                                 let previousVolume = lastConfirmedVolume
                                 volumeUpdateWorkItem?.cancel()
                                 let work = DispatchWorkItem {
                                     client.sendCommandAsync(["command": "set_volume", "volume": newVolume]) { response in
-                                        guard generation == volumeMutationGeneration,
-                                              acceptsStatusSnapshot(statusGeneration) else { return }
+                                        guard generation == volumeMutationGeneration else { return }
                                         volumeUpdateWorkItem = nil
                                         if response?.success != true {
                                             errorMessage = response?.error ?? "Failed to set volume"
@@ -3212,13 +3229,18 @@ struct ConfigurationView: View {
         }
         // Window uses isReleasedWhenClosed = false, so hiding via close/Cmd+W
         // does not trigger SwiftUI onDisappear. Stop/restart timers explicitly
-        // on window visibility changes to avoid leaking 10 Hz metering polls.
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+        // on ConfigurationWindow visibility changes only — AppKit also posts
+        // NSWindow.willCloseNotification when any Picker/Menu popup, sheet,
+        // popover, or tooltip closes, and reacting to those killed the 10 Hz
+        // metering and 1 Hz status timers while the config window stayed open.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            guard notification.object is ConfigurationWindow else { return }
             stopDaemonStatusTimer()
             stopMeteringTimer()
             stopDeviceRecoveryPolling()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard notification.object is ConfigurationWindow else { return }
             if daemonStatusTimer == nil {
                 updateDaemonStatus()
                 startDaemonStatusTimer()
@@ -3259,6 +3281,7 @@ struct ConfigurationView: View {
     }
 
     private func startMeteringTimer() {
+        guard meteringTimer == nil else { return }
         meteringTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
             updateMetering()
         }
@@ -3423,12 +3446,19 @@ struct ConfigurationView: View {
         var nextOutputPeaks = outputPeaks
 
         if let metering = metering {
-            if let meterGeneration = metering.generation,
-               let daemonPipelineGeneration,
-               meterGeneration != daemonPipelineGeneration {
+            switch ConfigBarMeteringGeneration.evaluate(
+                meterGeneration: metering.generation,
+                knownGeneration: daemonPipelineGeneration
+            ) {
+            case .ignoreStale:
                 inputPeaks = decayedPeaks(inputPeaks)
                 outputPeaks = decayedPeaks(outputPeaks)
                 return
+            case .adoptNewer(let newerGeneration):
+                daemonPipelineGeneration = newerGeneration
+                updateDaemonStatus()
+            case .accept:
+                break
             }
             // Input peaks from pre-processing monitor
             if let input = metering.input {
@@ -3449,6 +3479,8 @@ struct ConfigurationView: View {
                     if truePeak >= 0 {
                         inputClipLatched = true
                     }
+                } else {
+                    inputTruePeakDbtp = -60.0
                 }
             }
 
@@ -3466,6 +3498,8 @@ struct ConfigurationView: View {
                     if truePeak >= 0 {
                         outputClipLatched = true
                     }
+                } else {
+                    outputTruePeakDbtp = -60.0
                 }
             } else {
                 nextOutputPeaks = decayedPeaks(outputPeaks)
@@ -3644,8 +3678,7 @@ struct ConfigurationView: View {
     /// Push a route change (device + that output's DSP profile) to the
     /// daemon in one atomic `set_output_route` transaction.
     private func applyOutputRoute(deviceName: String, deviceUID: String?, profileID: String?) {
-        guard !deviceMutationInFlight else { return }
-        let statusGeneration = beginDaemonMutation()
+        _ = beginDaemonMutation()
         deviceMutationGeneration &+= 1
         let mutationGeneration = deviceMutationGeneration
         deviceMutationInFlight = true
@@ -3661,7 +3694,7 @@ struct ConfigurationView: View {
         let previousDevice = lastConfirmedDevice ?? lastDaemonSelectedDevice
         let previousOutputChannels = lastConfirmedOutputChannels
         let baseGeneration = daemonPipelineGeneration
-        DispatchQueue.global(qos: .utility).async {
+        AudioEngineClient.performMutation(work: {
             let client = AudioEngineClient()
             var response = client.setOutputRoute(
                 device: deviceName,
@@ -3690,44 +3723,48 @@ struct ConfigurationView: View {
                     )
                 }
             }
-            DispatchQueue.main.async {
-                guard mutationGeneration == deviceMutationGeneration,
-                      acceptsStatusSnapshot(statusGeneration) else { return }
-                deviceMutationInFlight = false
-                // Adopt the returned generation inline (not via
-                // adoptPipelineGeneration) to keep that helper's call sites
-                // limited to the atomic configuration actions it covers.
-                if let generation = response?.data?["generation"]?.value as? Int,
-                   generation >= 0 {
-                    daemonPipelineGeneration = UInt64(generation)
-                }
-                if response?.success == true {
-                    lastConfirmedDevice = deviceName
-                    lastDaemonSelectedDevice = deviceName
-                    lastConfirmedOutputChannels = requestedOutputChannels
-                    if let profileID = response?.data?["profile_id"]?.value as? String {
-                        liveRouteProfileID = profileID
-                    }
-                    liveRouteDeviceUID = deviceUID
-                    refreshHalConfig()
-                    refreshOutputProfiles()
-                    updateDaemonStatus()
-                } else {
-                    errorMessage = response?.error ?? "Failed to switch output to \(deviceName)"
-                    showingError = true
-                    if let previous = previousDevice {
-                        programmaticDeviceSelection = previous
-                        selectedDevice = previous
-                    }
-                    if halOutputChannels != previousOutputChannels {
-                        programmaticOutputChannelSync = true
-                        halOutputChannels = previousOutputChannels
-                        syncMeterArrays(outputChannels: previousOutputChannels)
-                    }
-                    loadDevices()
-                }
+            return response
+        }, completion: { response in
+            // Only supersede on a newer device mutation — never gate on the
+            // shared status watermark, or an unrelated volume/timing mutation
+            // in flight would skip resetting `deviceMutationInFlight` and wedge
+            // subsequent Switch clicks.
+            guard mutationGeneration == deviceMutationGeneration else { return }
+            deviceMutationInFlight = false
+            // Adopt the returned generation inline (not via
+            // adoptPipelineGeneration) to keep that helper's call sites
+            // limited to the atomic configuration actions it covers.
+            if let generation = response?.data?["generation"]?.value as? Int,
+               generation >= 0 {
+                daemonPipelineGeneration = UInt64(generation)
             }
-        }
+            if response?.success == true {
+                lastConfirmedDevice = deviceName
+                lastDaemonSelectedDevice = deviceName
+                lastConfirmedOutputChannels = requestedOutputChannels
+                if let profileID = response?.data?["profile_id"]?.value as? String {
+                    liveRouteProfileID = profileID
+                }
+                liveRouteDeviceUID = deviceUID
+                pluginRackRefreshToken += 1
+                refreshHalConfig()
+                refreshOutputProfiles()
+                updateDaemonStatus()
+            } else {
+                errorMessage = response?.error ?? "Failed to switch output to \(deviceName)"
+                showingError = true
+                if let previous = previousDevice {
+                    programmaticDeviceSelection = previous
+                    selectedDevice = previous
+                }
+                if halOutputChannels != previousOutputChannels {
+                    programmaticOutputChannelSync = true
+                    halOutputChannels = previousOutputChannels
+                    syncMeterArrays(outputChannels: previousOutputChannels)
+                }
+                loadDevices()
+            }
+        })
     }
 
     private func pushFailoverRoute() {
@@ -4402,7 +4439,7 @@ struct ConfigurationView: View {
         let requestedOutputChannels = halOutputChannels
         let previousInputChannels = lastConfirmedInputChannels
         let previousOutputChannels = lastConfirmedOutputChannels
-        let statusGeneration = beginDaemonMutation()
+        _ = beginDaemonMutation()
         channelMutationGeneration &+= 1
         let mutationGeneration = channelMutationGeneration
         channelMutationInFlight = true
@@ -4413,8 +4450,7 @@ struct ConfigurationView: View {
         ]
 
         sendApplyConfiguration(fields) { response in
-            guard mutationGeneration == channelMutationGeneration,
-                  acceptsStatusSnapshot(statusGeneration) else { return }
+            guard mutationGeneration == channelMutationGeneration else { return }
             channelMutationInFlight = false
             adoptPipelineGeneration(from: response)
             if response?.success == true {
@@ -4754,6 +4790,7 @@ struct ConfigurationView: View {
             adoptPipelineGeneration(from: response)
             if response?.success == true {
                 print("Sample rate set to \(rate) Hz")
+                refreshHalConfig()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     refreshHalConfig()
                 }

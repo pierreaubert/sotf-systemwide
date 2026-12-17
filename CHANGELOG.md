@@ -6,6 +6,31 @@ release is recorded here.
 
 ## [Unreleased]
 
+## 0.7.22 (daemon 0.1.42)
+
+- **Sample-rate buffer scaling & ConfigBar Buffer Size picker**: snapped
+  daemon sample-rate buffer scaling (`scaled_buffer_frames_for_rate_change`)
+  to the nearest standard power-of-two in `64..=4096` so cross-family rate
+  switches (`44.1 kHz` ↔ `48 kHz`) never drift onto awkward quanta (like `70`,
+  `470`, `1023`, `1115` frames) that caused CoreAudio underruns and left the
+  ConfigBar Buffer Size picker blank; expanded ConfigBar's buffer options to
+  `[64, 128, 256, 512, 1024, 2048, 4096]` and dynamically included any active
+  non-standard buffer size so the picker can never render empty.
+- **Level meters ("Monitor In" & "Post Chain")**: scoped `ConfigurationView`'s
+  `NSWindow.willCloseNotification` and `NSWindow.didBecomeKeyNotification`
+  handlers strictly to `ConfigurationWindow` so closing any AppKit popup menu,
+  picker dropdown, popover, sheet, alert, or tooltip no longer stops the 10 Hz
+  metering and 1 Hz status timers; guarded `startMeteringTimer()` against
+  duplicate timers; and updated `applyMetering` to adopt newer daemon pipeline
+  generations (e.g. after long-idle playback rebuilds) instead of freezing
+  meters at zero.
+- **Output interface "Switch" button**: fixed the `deviceMutationInFlight`
+  (and `channelMutationInFlight` / `volumeUpdateWorkItem`) permanent wedge when
+  any concurrent mutation incremented the shared status watermark, serialized
+  `applyOutputRoute` onto `AudioEngineClient.mutationQueue` without silently
+  dropping rapid Switch clicks, and refreshed the live plugin rack after route
+  switches succeed.
+
 ## 0.7.21 (daemon 0.1.41)
 
 - **Cross-platform control surface**: added the `sotf-ctl` CLI and the

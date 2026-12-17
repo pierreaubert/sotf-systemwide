@@ -717,6 +717,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sotf-midi",
 ]
 
 [[package]]
@@ -6566,6 +6567,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sofa-reader",
+ "sotf-midi",
  "tempfile",
  "tokio",
  "zip",
@@ -7317,7 +7319,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-callback-metrics"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "cpal",
  "driver-common",
@@ -7332,7 +7334,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-capture"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "alsa-sys",
  "audioadapter-buffers",
@@ -7410,7 +7412,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-ctl"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "libc",
  "serde_json",
@@ -7419,7 +7421,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-daemon"
-version = "0.1.41"
+version = "0.1.42"
 dependencies = [
  "cpal",
  "ctrlc",
@@ -7934,6 +7936,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sofa-reader",
+ "sotf-midi",
  "sotf-rubato",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
@@ -7941,17 +7944,15 @@ dependencies = [
 
 [[package]]
 name = "sotf-midi"
-version = "0.1.5"
+version = "0.2.0"
+source = "git+https://github.com/pierreaubert/sotf-midi?rev=7b631e243d7c7f1b597fee39d44f188a4fb55f2c#7b631e243d7c7f1b597fee39d44f188a4fb55f2c"
 dependencies = [
- "anyhow",
- "chrono",
  "directories",
  "log",
  "midir",
  "parking_lot 0.13.0",
  "serde",
  "serde_json",
- "sotf-host",
  "thiserror 2.0.21",
 ]
 
@@ -8665,7 +8666,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-tray"
-version = "0.7.21"
+version = "0.7.22"
 dependencies = [
  "env_logger",
  "ksni",

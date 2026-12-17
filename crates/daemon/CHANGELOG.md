@@ -1,3 +1,13 @@
+# 0.1.42
+
+## Sample-rate buffer scaling stability
+
+- Snap `scaled_buffer_frames_for_rate_change` to the nearest power-of-two in
+  `64..=4096` (symmetric in log₂ space) so cross-family sample-rate switches
+  (`44.1 kHz` ↔ `48 kHz`) preserve block duration without drifting to
+  non-power-of-two frame counts (e.g. `70`, `470`, `1023`, `1115`) that cause
+  CoreAudio underruns.
+
 # 0.1.41
 
 ## Cross-platform security, Windows Named Pipes, hot-plug & Linux PipeWire polish

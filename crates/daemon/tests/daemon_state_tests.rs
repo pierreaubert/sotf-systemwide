@@ -777,3 +777,66 @@ fn configbar_timing_and_device_actions_are_single_configuration_mutations() {
         );
     }
 }
+
+#[test]
+fn configbar_window_notifications_are_scoped_to_configuration_window() {
+    let source = include_str!("../../../swift/configbar/src/ConfigBar.swift");
+    let close_start = source
+        .find("NSWindow.willCloseNotification")
+        .expect("willCloseNotification observer should exist");
+    let key_start = source
+        .find("NSWindow.didBecomeKeyNotification")
+        .expect("didBecomeKeyNotification observer should exist");
+    let alert_start = source[key_start..]
+        .find(".alert(\"Configuration Error\"")
+        .map(|offset| key_start + offset)
+        .expect("Configuration Error alert should follow window observers");
+
+    assert!(
+        source[close_start..key_start].contains("notification.object is ConfigurationWindow"),
+        "willCloseNotification must ignore popup menus, popovers, sheets, and tooltips so timers are not killed while ConfigurationWindow stays open"
+    );
+    assert!(
+        source[key_start..alert_start].contains("notification.object is ConfigurationWindow"),
+        "didBecomeKeyNotification must only target ConfigurationWindow"
+    );
+}
+
+#[test]
+fn configbar_route_switch_cannot_wedge_or_drop_rapid_switches() {
+    let source = include_str!("../../../swift/configbar/src/ConfigBar.swift");
+    let route_start = source
+        .find("private func applyOutputRoute(")
+        .expect("applyOutputRoute should exist");
+    let route_end = source[route_start..]
+        .find("private func pushFailoverRoute()")
+        .map(|offset| route_start + offset)
+        .expect("pushFailoverRoute should follow applyOutputRoute");
+    let route_body = &source[route_start..route_end];
+
+    assert!(
+        !route_body.contains("guard !deviceMutationInFlight else { return }"),
+        "applyOutputRoute must not silently drop Switch clicks after switchOutputRoute updates selectedDevice"
+    );
+    assert!(
+        route_body.contains("AudioEngineClient.performMutation("),
+        "applyOutputRoute must run on the serial mutation queue"
+    );
+    assert!(
+        !route_body.contains("acceptsStatusSnapshot(statusGeneration)"),
+        "applyOutputRoute completion must not gate resetting deviceMutationInFlight on the shared status watermark"
+    );
+    assert!(
+        route_body.contains("pluginRackRefreshToken += 1"),
+        "successful route switches should refresh the live plugin rack for the new profile"
+    );
+}
+
+#[test]
+fn configbar_buffer_frames_picker_always_tags_selected_value() {
+    let source = include_str!("../../../swift/configbar/src/ConfigBar.swift");
+    assert!(
+        source.contains("ConfigBarBufferFrames.options(including: selectedBufferFrames)"),
+        "buffer size picker must always include the current daemon buffer frame count so it never renders blank"
+    );
+}
