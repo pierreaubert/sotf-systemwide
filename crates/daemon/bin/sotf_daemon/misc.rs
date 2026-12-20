@@ -431,7 +431,30 @@ pub(super) fn build_driver_plugin_graph(
         .validate()
         .map_err(|error| format!("Invalid plugin graph: {error}"))?;
     if graph.nodes.is_empty() {
-        return Err("Plugin graph must contain at least one user node".to_string());
+        // Empty user graph = passthrough (e.g. the user removed the
+        // last plugin): runtime graph is just the two loudness
+        // monitors wired input -> output, mirroring the empty
+        // rack chain from build_driver_plugin_chain.
+        let input_monitor = PluginGraphNodeConfig::try_new(
+            0,
+            "loudness_monitor",
+            serde_json::json!({}),
+            input_channels,
+        )
+        .map_err(|error| error.to_string())?;
+        let output_monitor = PluginGraphNodeConfig::try_new(
+            1,
+            "loudness_monitor",
+            serde_json::json!({}),
+            output_channels,
+        )
+        .map_err(|error| error.to_string())?;
+        let graph = sotf_audio::engine::PluginGraphConfig::try_new(
+            vec![input_monitor, output_monitor],
+            vec![PluginGraphEdgeConfig::new(0, 1)],
+        )
+        .map_err(|error| format!("Invalid monitored plugin graph: {error}"))?;
+        return Ok((graph, 0, 1));
     }
     if let Some(node) = graph.nodes.iter().find(|node| {
         matches!(

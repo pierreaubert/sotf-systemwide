@@ -6,6 +6,32 @@ release is recorded here.
 
 ## [Unreleased]
 
+## 0.7.23 (daemon 0.1.43)
+
+- **Empty plugin graph passthrough**: accepted empty plugin graphs (`nodes: []`,
+  `edges: []`) in `plan_plugin_artifact` and `build_driver_plugin_graph` so
+  removing the last plugin in the graph editor degrades cleanly to a
+  monitor-only passthrough graph (matching empty rack chains).
+- **HAL config-change debounce**: lowered `ConfigChangeDebouncer::DEBOUNCE` from
+  `500 ms` to `100 ms` so bursts of CoreAudio property changes coalesce into a
+  single rebuild without pushing synchronous host ack latency past client
+  timeouts.
+- **ConfigBar remembered devices & plugin choice parameters**: deterministically
+  merged dual-written `uid:` and `name:` remembered output assignments via
+  `ConfigBarOutputProfiles.rememberedDevices` (disambiguating distinct UIDs that
+  share a display name with a short UID suffix), and updated
+  `DescriptorPluginEditor` to send choice labels rather than picker indices for
+  count-valued controls (`num_bands` on `band_split`, `band_count` on
+  `crossover`).
+- **macOS installer Dark Mode**: updated the `.pkg` Welcome and Conclusion HTML
+  pages in `scripts/build-systemwide.sh` to `color-scheme: light dark` with
+  system colors so installer screens remain legible in Dark Mode.
+- **Workspace dependencies & tests**: consolidated shared dependencies into
+  `[workspace.dependencies]`, switched GPUI workspace deps to sibling
+  `../sotf-3rdparties` paths, added `DriverManager` repeated init/shutdown and
+  failure-recovery unit tests, and updated `hal_driver_contract_tests` to cover
+  `decoder_kernel.rs`.
+
 ## 0.7.22 (daemon 0.1.42)
 
 - **Sample-rate buffer scaling & ConfigBar Buffer Size picker**: snapped

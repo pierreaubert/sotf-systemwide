@@ -14,7 +14,7 @@ name = "sotf-tray"
 path = "src/main.rs"
 
 [dependencies]
-sotf-ctl = { path = "../sotf-ctl" }
+sotf-ctl = { workspace = true }
 gpui = { workspace = true }
 serde_json = { workspace = true }
 parking_lot = { workspace = true }
@@ -26,12 +26,12 @@ gpui_macos = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_linux = { workspace = true }
-ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+ksni = { workspace = true, default-features = false, features = ["blocking", "async-io"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 gpui_windows = { workspace = true }
-tray-icon = "0.21"
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+tray-icon = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [lints]
 workspace = true

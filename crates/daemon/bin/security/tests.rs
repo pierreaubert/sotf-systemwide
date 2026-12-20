@@ -412,6 +412,11 @@ fn test_classify_peer_root_is_owner() {
 #[test]
 fn test_classify_peer_coreaudiod_is_restricted() {
     assert_eq!(classify_peer(202, 1000), PeerClass::CoreAudioD);
+    assert_eq!(
+        classify_peer(202, 202),
+        PeerClass::CoreAudioD,
+        "UID 202 must remain CoreAudioD even if daemon_uid is 202"
+    );
 }
 
 #[test]

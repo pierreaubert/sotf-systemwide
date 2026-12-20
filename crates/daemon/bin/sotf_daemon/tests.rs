@@ -532,6 +532,30 @@ fn build_driver_plugin_graph_preserves_topology_and_adds_monitor_boundaries() {
     runtime.validate().unwrap();
 }
 
+/// Removing the last user plugin yields an empty user graph; the
+/// runtime graph degrades to the two loudness monitors wired
+/// straight through, like an empty rack chain.
+#[test]
+fn build_driver_plugin_graph_empty_user_graph_is_monitor_passthrough() {
+    let graph = PluginGraphConfig::try_new(vec![], vec![]).unwrap();
+
+    let (runtime, input_idx, output_idx) = build_driver_plugin_graph(graph, 2, 2).unwrap();
+
+    assert_eq!(input_idx, 0);
+    assert_eq!(output_idx, 1);
+    assert_eq!(runtime.nodes.len(), 2);
+    assert!(
+        runtime
+            .nodes
+            .iter()
+            .all(|node| node.plugin_type == "loudness_monitor")
+    );
+    assert_eq!(runtime.edges.len(), 1);
+    assert_eq!(runtime.edges[0].from_node, runtime.nodes[0].id);
+    assert_eq!(runtime.edges[0].to_node, runtime.nodes[1].id);
+    runtime.validate().unwrap();
+}
+
 #[test]
 fn reorder_linear_graph_preserves_node_state_and_rebuilds_edges() {
     let mut first =

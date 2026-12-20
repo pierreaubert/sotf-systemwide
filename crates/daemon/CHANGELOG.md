@@ -1,3 +1,18 @@
+# 0.1.43
+
+## Empty graph passthrough & faster HAL config-change acks
+
+- Accept empty user plugin graphs (`nodes: []`, `edges: []`) in
+  `plan_plugin_artifact` and `build_driver_plugin_graph`, building a
+  monitor-only passthrough graph (`input_monitor -> output_monitor`) instead of
+  rejecting the chain when the last plugin is removed.
+- Reduce `ConfigChangeDebouncer::DEBOUNCE` from `500 ms` to `100 ms` to keep
+  synchronous CoreAudio nominal-rate/format/buffer ack latency within host
+  timeouts while still coalescing property-set bursts.
+- Consolidate shared crate dependencies into `[workspace.dependencies]`, add
+  `DriverManager` repeated initialize/shutdown and failure-recovery unit tests,
+  and update `hal_driver_contract_tests` for `decoder_kernel.rs`.
+
 # 0.1.42
 
 ## Sample-rate buffer scaling stability

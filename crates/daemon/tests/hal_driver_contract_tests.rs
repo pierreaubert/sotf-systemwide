@@ -65,9 +65,11 @@ fn switch_case_body<'a>(source: &'a str, case_label: &str, next_case_label: &str
 #[test]
 fn decoder_retries_hal_reader_after_late_shared_memory_creation() {
     let source = format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         read_repo_file("sotf-daw/crates/sotf-engine/src/engine/decoder_thread/decoder_state.rs"),
-        read_repo_file("sotf-daw/crates/sotf-engine/src/engine/decoder_thread/consts.rs")
+        read_repo_file("sotf-daw/crates/sotf-engine/src/engine/decoder_thread/consts.rs"),
+        // HAL_RECONNECT_INTERVAL moved here in the engine re-architecture.
+        read_repo_file("sotf-daw/crates/sotf-engine/src/engine/decoder_thread/decoder_kernel.rs")
     );
     let start_silent_source = function_body(&source, "fn start_silent_source");
     let process_hal_input = function_body(&source, "fn process_hal_input");

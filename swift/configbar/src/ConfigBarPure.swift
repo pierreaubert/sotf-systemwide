@@ -391,6 +391,56 @@ public enum ConfigBarOutputProfiles {
         }
         return knownProfileIDs.contains(defaultProfileID) ? defaultProfileID : nil
     }
+
+    /// One remembered-but-absent device identity from the assignment
+    /// store, for the Outputs master list.
+    public struct RememberedDevice: Equatable {
+        public let key: String
+        public let uid: String?
+        public let name: String
+        public let profileID: String
+    }
+
+    /// Derive remembered device identities from raw assignments.
+    ///
+    /// The daemon dual-writes assignments (`uid:<UID>` AND
+    /// `name:<Name>` for the same device, so name-based resolution
+    /// finds the profile too), and one physical box can accumulate
+    /// several `uid:` keys over time (CoreAudio UIDs embed the USB
+    /// location, which changes per port). Iterating the raw
+    /// dictionary therefore yields duplicate master-list rows.
+    /// Merge deterministically instead: UID-keyed identities first
+    /// (sorted, so dictionary order cannot matter), then a name-keyed
+    /// identity only when no UID identity already carries that
+    /// display name. Distinct UIDs stay distinct identities — they
+    /// may be two physical units of the same model.
+    public static func rememberedDevices(
+        assignments: [String: String],
+        presentKeys: Set<String>,
+        knownProfileIDs: Set<String>,
+        labels: [String: String]
+    ) -> [RememberedDevice] {
+        var devices: [RememberedDevice] = []
+        var coveredNames: Set<String> = []
+        let eligible = assignments.filter { key, profileID in
+            !presentKeys.contains(key) && knownProfileIDs.contains(profileID)
+        }
+        for key in eligible.keys.sorted() where key.hasPrefix("uid:") {
+            let uid = String(key.dropFirst(4))
+            let name = labels[uid] ?? uid
+            coveredNames.insert(name)
+            devices.append(RememberedDevice(
+                key: key, uid: uid, name: name, profileID: eligible[key]!))
+        }
+        for key in eligible.keys.sorted() where key.hasPrefix("name:") {
+            let name = String(key.dropFirst(5))
+            if coveredNames.contains(name) { continue }
+            coveredNames.insert(name)
+            devices.append(RememberedDevice(
+                key: key, uid: nil, name: name, profileID: eligible[key]!))
+        }
+        return devices
+    }
 }
 
 /// Pure delay-editor policy. A delay node either applies one time to every

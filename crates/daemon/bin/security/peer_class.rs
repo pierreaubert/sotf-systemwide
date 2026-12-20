@@ -4,12 +4,15 @@ use super::types::PeerClass;
 ///
 /// The `daemon_uid` argument is the UID the daemon itself runs as.
 pub fn classify_peer(peer_uid: u32, daemon_uid: u32) -> PeerClass {
-    if peer_uid == daemon_uid || peer_uid == 0 {
-        return PeerClass::Owner;
-    }
+    // Check CoreAudioD (UID 202 on macOS) BEFORE daemon_uid equality so
+    // `_coreaudiod` can never obtain `PeerClass::Owner` privileges even if the
+    // daemon were started under UID 202.
     #[cfg(target_os = "macos")]
     if peer_uid == 202 {
         return PeerClass::CoreAudioD;
+    }
+    if peer_uid == daemon_uid || peer_uid == 0 {
+        return PeerClass::Owner;
     }
     // verify_peer_credentials() would have rejected the connection long
     // before we reach this point for any other UID. Treat as CoreAudioD

@@ -129,12 +129,12 @@ pub fn plan_plugin_artifact(artifact: Value) -> Result<PluginArtifactPlan, Strin
 fn parse_graph_value(value: Value) -> Result<PluginArtifactPlan, String> {
     let graph: PluginGraphConfig =
         serde_json::from_value(value).map_err(|error| format!("invalid plugin graph: {error}"))?;
+    // An empty graph is valid: it is the passthrough chain a user
+    // gets after removing the last plugin. The runtime builder maps
+    // it to the monitor-only graph, like an empty rack chain.
     graph
         .validate()
         .map_err(|error| format!("invalid plugin graph: {error}"))?;
-    if graph.nodes.is_empty() {
-        return Err("plugin graph must contain at least one node".to_string());
-    }
     if let Some(node) = graph
         .nodes
         .iter()
@@ -430,6 +430,22 @@ mod tests {
         assert!(graph.nodes[0].bypassed);
         assert_eq!(graph.edges[0].from_node, 10);
         assert_eq!(graph.edges[0].to_node, 20);
+    }
+
+    /// Removing the last plugin in the editor produces an empty
+    /// graph; that is the passthrough chain, not an invalid artifact.
+    #[test]
+    fn engine_graph_artifact_accepts_empty_graph() {
+        let artifact = serde_json::json!({
+            "graph": {"nodes": [], "edges": []}
+        });
+
+        let plan = plan_plugin_artifact(artifact).unwrap();
+        let PluginArtifactPlan::Graph { graph } = plan else {
+            panic!("expected graph plan");
+        };
+        assert!(graph.nodes.is_empty());
+        assert!(graph.edges.is_empty());
     }
 
     #[test]

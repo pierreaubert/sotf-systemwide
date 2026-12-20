@@ -1296,8 +1296,13 @@ struct DescriptorPluginEditor: View {
         }
         // These controls address the plugin by label: the factory maps the
         // spec labels to factors/values, while integer factors stay valid
-        // for hand-written configs.
-        if descriptor.key == "speaker_config" || descriptor.key == "oversampling",
+        // for hand-written configs. The count-valued choices
+        // (`num_bands` on band_split, `band_count` on crossover) also go by
+        // label: a bare numeric value means an actual band count to the
+        // factory, so sending the picker index 2 would silently build 2
+        // bands instead of the selected "4 Bands" / "4".
+        if descriptor.key == "speaker_config" || descriptor.key == "oversampling"
+            || descriptor.key == "num_bands" || descriptor.key == "band_count",
            let selected = choices[safe: index]
         {
             return selected

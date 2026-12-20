@@ -1873,12 +1873,15 @@ DISTXML
 <head>
     <meta charset="utf-8">
     <style>
-        html { color-scheme: light; background: #fff; }
-        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; background: #fff; color: #333; }
-        h1 { color: #333; }
-        p { color: #666; line-height: 1.6; }
+        /* Installer renders these in a WebView that follows the system
+           appearance: never hard-code light backgrounds or text colors
+           (white panels / invisible text in Dark Mode). Inherit the
+           system text color and shade secondaries with opacity. */
+        html { color-scheme: light dark; }
+        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; }
+        p { opacity: 0.85; line-height: 1.6; }
         .features { margin-top: 20px; }
-        .features li { margin: 8px 0; color: #333; }
+        .features li { margin: 8px 0; }
     </style>
 </head>
 <body>
@@ -1903,15 +1906,16 @@ WELCOME
 <head>
     <meta charset="utf-8">
     <style>
-        html { color-scheme: light; background: #fff; }
-        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; background: #fff; color: #333; }
+        /* Same Dark Mode rule as the welcome page: system colors only. */
+        html { color-scheme: light dark; }
+        body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 20px; }
         h1 { color: #28a745; }
-        p { color: #666; line-height: 1.6; }
-        .next-steps { background: #f8f9fa; color: #333; padding: 15px; border-radius: 8px; margin-top: 20px; }
-        .next-steps h3 { margin-top: 0; color: #333; }
-        .next-steps li { color: #333; margin: 6px 0; }
-        .next-steps strong { color: #111; }
-        code { background: #e9ecef; color: #333; padding: 2px 6px; border-radius: 4px; }
+        @media (prefers-color-scheme: dark) { h1 { color: #4cd964; } }
+        p { opacity: 0.85; line-height: 1.6; }
+        .next-steps { background: rgba(128, 128, 128, 0.14); padding: 15px; border-radius: 8px; margin-top: 20px; }
+        .next-steps h3 { margin-top: 0; }
+        .next-steps li { margin: 6px 0; }
+        code { background: rgba(128, 128, 128, 0.2); padding: 2px 6px; border-radius: 4px; }
     </style>
 </head>
 <body>
@@ -1928,7 +1932,7 @@ WELCOME
         </ol>
     </div>
 
-    <p style="margin-top: 20px; font-size: 12px; color: #999;">
+    <p style="margin-top: 20px; font-size: 12px; opacity: 0.6;">
         Note: CoreAudio has been restarted. The SotF audio device should now be visible in Audio MIDI Setup.
     </p>
 </body>

@@ -738,7 +738,13 @@ pub(super) struct ConfigChangeDebouncer {
 }
 
 impl ConfigChangeDebouncer {
-    pub(super) const DEBOUNCE: Duration = Duration::from_millis(500);
+    // Host clients wait synchronously for the ack (CPAL gives the
+    // nominal-rate change 1 s by default), and the daemon acks only
+    // after a full pipeline rebuild, so this quiet window must stay
+    // small: it only needs to coalesce the burst of CoreAudio
+    // property sets (rate/format/buffer within a few ms) into one
+    // rebuild. 500 ms here once pushed total ack latency to ~1.6 s.
+    pub(super) const DEBOUNCE: Duration = Duration::from_millis(100);
 
     pub(super) fn new() -> Self {
         Self {

@@ -810,6 +810,53 @@ final class ConfigBarModelTests: XCTestCase {
         )
     }
 
+    /// The daemon dual-writes `uid:` + `name:` keys per device; the
+    /// remembered list must show that device once, whatever order the
+    /// dictionary iterates in.
+    func testRememberedDevicesMergeDualWrittenKeys() {
+        let devices = ConfigBarOutputProfiles.rememberedDevices(
+            assignments: ["name:EVO8": "default", "uid:USB-LOC-1": "default"],
+            presentKeys: [],
+            knownProfileIDs: ["default"],
+            labels: ["USB-LOC-1": "EVO8"]
+        )
+        XCTAssertEqual(devices.count, 1)
+        XCTAssertEqual(devices.first?.key, "uid:USB-LOC-1")
+        XCTAssertEqual(devices.first?.name, "EVO8")
+    }
+
+    /// One box seen on two USB ports leaves two `uid:` keys; both are
+    /// distinct remembered identities (could be two units), while the
+    /// shared `name:` key still merges away.
+    func testRememberedDevicesKeepDistinctUIDs() {
+        let devices = ConfigBarOutputProfiles.rememberedDevices(
+            assignments: [
+                "uid:USB-LOC-1": "default",
+                "uid:USB-LOC-2": "default",
+                "name:EVO8": "default",
+            ],
+            presentKeys: [],
+            knownProfileIDs: ["default"],
+            labels: ["USB-LOC-1": "EVO8", "USB-LOC-2": "EVO8"]
+        )
+        XCTAssertEqual(devices.map(\.key), ["uid:USB-LOC-1", "uid:USB-LOC-2"])
+    }
+
+    func testRememberedDevicesNameOnlyAndFiltering() {
+        let devices = ConfigBarOutputProfiles.rememberedDevices(
+            assignments: [
+                "name:Legacy DAC": "p1",
+                "uid:PRESENT": "p1",
+                "uid:STALE": "p-deleted",
+            ],
+            presentKeys: ["uid:PRESENT", "name:Present DAC"],
+            knownProfileIDs: ["default", "p1"],
+            labels: [:]
+        )
+        XCTAssertEqual(devices.map(\.key), ["name:Legacy DAC"])
+        XCTAssertNil(devices.first?.uid)
+    }
+
     func testOutputProfileModelParsesRackAndRoundTripsWire() {
         let dict: [String: Any] = [
             "id": "p1",

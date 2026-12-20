@@ -702,6 +702,7 @@ mod tests {
         ready_calls: Arc<AtomicUsize>,
         ready: bool,
         ready_failures: usize,
+        init_failures: usize,
     }
 
     #[test]
@@ -710,6 +711,7 @@ mod tests {
             ready_calls: Arc::new(AtomicUsize::new(0)),
             ready: false,
             ready_failures: 0,
+            init_failures: 0,
         };
         let ordinary = DriverManager::from_driver(Box::new(driver()));
         assert_eq!(ordinary.output_sink_type(), SinkType::Cpal);
@@ -723,6 +725,10 @@ mod tests {
 
     impl AudioDriver for CountingDriver {
         fn initialize(&mut self) -> Result<(), DriverError> {
+            if self.init_failures > 0 {
+                self.init_failures -= 1;
+                return Err(DriverError::not_available("injected init failure"));
+            }
             Ok(())
         }
         fn shutdown(&mut self) {}
@@ -773,6 +779,7 @@ mod tests {
             ready_calls: Arc::clone(&calls),
             ready: false,
             ready_failures: 0,
+            init_failures: 0,
         };
         let mut manager = DriverManager::from_driver(Box::new(driver));
 
@@ -794,6 +801,7 @@ mod tests {
             ready_calls: Arc::clone(&calls),
             ready: false,
             ready_failures: 1,
+            init_failures: 0,
         }));
         assert!(!manager.set_engine_ready(true));
         assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -804,6 +812,57 @@ mod tests {
         manager.driver_mut().set_engine_ready(false);
         assert!(manager.set_engine_ready(true));
         assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+
+    // S0 (headless tier): initialization must be repeatable and its
+    // failures loud + recoverable. The lab tier repeats this matrix
+    // against the real HAL/daemon; this tier pins the manager
+    // contract that tier relies on.
+    #[test]
+    fn repeated_initialize_shutdown_cycles_stay_consistent() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut manager = DriverManager::from_driver(Box::new(CountingDriver {
+            ready_calls: Arc::clone(&calls),
+            ready: false,
+            ready_failures: 0,
+            init_failures: 0,
+        }));
+
+        for cycle in 0..50 {
+            manager
+                .initialize()
+                .unwrap_or_else(|e| panic!("initialize cycle {cycle}: {e}"));
+            assert!(manager.set_engine_ready(true), "ready cycle {cycle}");
+            assert!(manager.status().driver_ready);
+            manager.shutdown();
+            assert!(!manager.status().driver_ready, "after shutdown {cycle}");
+        }
+        // Ready on + shutdown off per cycle, no duplicate publishes.
+        assert_eq!(calls.load(Ordering::Relaxed), 100);
+    }
+
+    #[test]
+    fn initialize_failures_are_loud_and_recoverable() {
+        let mut manager = DriverManager::from_driver(Box::new(CountingDriver {
+            ready_calls: Arc::new(AtomicUsize::new(0)),
+            ready: false,
+            ready_failures: 0,
+            init_failures: 3,
+        }));
+
+        for attempt in 0..3 {
+            let error = manager
+                .initialize()
+                .expect_err("injected init failure must surface");
+            assert!(
+                matches!(error, DriverError::NotAvailable { .. }),
+                "attempt {attempt}: {error:?}"
+            );
+            assert!(!manager.status().driver_ready);
+        }
+        manager.initialize().expect("init recovers after failures");
+        assert!(manager.set_engine_ready(true));
+        manager.shutdown();
     }
 
     #[test]

@@ -3848,37 +3848,38 @@ struct ConfigurationView: View {
             }
             return keys
         })
-        var remembered: [OutputRouteEntry] = []
-        for (key, profileID) in profileAssignments {
-            guard !presentKeys.contains(key),
-                  knownIDs.contains(profileID) else { continue }
-            let (uid, name): (String?, String)
-            if key.hasPrefix("uid:") {
-                uid = String(key.dropFirst(4))
-                name = knownDeviceLabels[uid ?? ""] ?? uid ?? key
-            } else if key.hasPrefix("name:") {
-                uid = nil
-                name = String(key.dropFirst(5))
-            } else {
-                continue
-            }
+        // Identity merge lives in ConfigBarOutputProfiles (pure,
+        // tested): the daemon dual-writes uid:+name: keys per device
+        // and one box accumulates several uid: keys across USB ports,
+        // so iterating raw assignments duplicates rows.
+        let rememberedDevices = ConfigBarOutputProfiles.rememberedDevices(
+            assignments: profileAssignments,
+            presentKeys: presentKeys,
+            knownProfileIDs: knownIDs,
+            labels: knownDeviceLabels
+        )
+        // Distinct UIDs can share a display name (same box on another
+        // port, or a second unit of the same model): disambiguate
+        // with a short UID suffix instead of showing twin rows.
+        let rememberedNameCounts = Dictionary(
+            grouping: rememberedDevices, by: \.name).mapValues(\.count)
+        let remembered: [OutputRouteEntry] = rememberedDevices.compactMap { device in
             // Remembered virtual devices stay excluded for the same reason.
-            if isVirtualDevice(name) {
-                continue
+            if isVirtualDevice(device.name) {
+                return nil
             }
-            // Prefer the UID-keyed row when both keys exist for one device.
-            if uid == nil,
-               remembered.contains(where: { $0.name == name }) {
-                continue
+            var displayName = device.name
+            if (rememberedNameCounts[device.name] ?? 0) > 1, let uid = device.uid {
+                displayName += " • \(uid.suffix(4))"
             }
-            remembered.append(OutputRouteEntry(
-                id: key,
-                name: name,
-                uid: uid,
+            return OutputRouteEntry(
+                id: device.key,
+                name: displayName,
+                uid: device.uid,
                 isPresent: false,
-                profileID: profileID,
+                profileID: device.profileID,
                 isLiveRoute: false
-            ))
+            )
         }
         entries.append(contentsOf: remembered)
         entries.sort { lhs, rhs in
