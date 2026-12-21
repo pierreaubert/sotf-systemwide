@@ -6,9 +6,9 @@
 
 use serde_json::Value;
 use std::ffi::OsString;
-use std::io;
+use std::io::{self, Read};
 #[cfg(any(unix, test))]
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
