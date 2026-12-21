@@ -8,6 +8,12 @@ release is recorded here.
 
 ## 0.7.23 (daemon 0.1.43)
 
+- **HAL daemon heartbeat deadlock fix**: fixed
+  `refresh_daemon_heartbeat_if_progressed` in `driver-hal` to track consumer
+  `read_position` progress when unread audio is backed up rather than producer
+  `write_position`/`frame_counter`, eliminating a circular deadlock where any
+  transient >3 s CPU stall or active pause caused `SotFHAL.driver` to stop
+  writing and permanently silence playback until switching output devices.
 - **Empty plugin graph passthrough**: accepted empty plugin graphs (`nodes: []`,
   `edges: []`) in `plan_plugin_artifact` and `build_driver_plugin_graph` so
   removing the last plugin in the graph editor degrades cleanly to a
