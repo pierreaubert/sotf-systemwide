@@ -245,7 +245,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -256,7 +256,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -659,7 +659,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "autoeq-core"
-version = "0.5.17"
+version = "0.6.0"
 dependencies = [
  "libm",
  "log",
@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "autoeq-optim"
-version = "0.5.70"
+version = "0.6.0"
 dependencies = [
  "autoeq-core",
  "autoeq-measurements",
@@ -1946,7 +1946,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4259,7 +4259,7 @@ dependencies = [
 
 [[package]]
 name = "math-dsp"
-version = "0.6.40"
+version = "0.7.0"
 dependencies = [
  "clap",
  "hound",
@@ -4280,7 +4280,7 @@ dependencies = [
 
 [[package]]
 name = "math-iir-fir"
-version = "0.6.32"
+version = "0.7.0"
 dependencies = [
  "base64",
  "byteorder",
@@ -4314,10 +4314,13 @@ dependencies = [
 
 [[package]]
 name = "math-rir"
-version = "0.6.18"
+version = "0.7.0"
 dependencies = [
  "math-iir-fir",
+ "nalgebra",
+ "num-complex",
  "rayon",
+ "rustfft",
 ]
 
 [[package]]
@@ -6478,7 +6481,7 @@ checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
 
 [[package]]
 name = "roomeq-engine"
-version = "0.5.89"
+version = "0.6.0"
 dependencies = [
  "autoeq-core",
  "autoeq-measurements",
@@ -6512,7 +6515,7 @@ dependencies = [
 
 [[package]]
 name = "roomeq-model"
-version = "0.5.21"
+version = "0.6.0"
 dependencies = [
  "autoeq-core",
  "log",
@@ -6528,7 +6531,7 @@ dependencies = [
 
 [[package]]
 name = "roomeq-workflow"
-version = "0.5.41"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "autoeq-core",
@@ -7289,7 +7292,7 @@ dependencies = [
 
 [[package]]
 name = "sofa-reader"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -7319,7 +7322,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-capture"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "alsa-sys",
  "audioadapter-buffers",
@@ -9375,7 +9378,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -11318,7 +11321,7 @@ dependencies = [
  "memchr",
  "nix 0.32.0",
  "typed-path",
- "windows-sys 0.101.0",
+ "windows-sys 0.60.2",
  "zeroize",
 ]
 
