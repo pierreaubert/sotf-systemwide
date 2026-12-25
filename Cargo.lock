@@ -2912,7 +2912,7 @@ dependencies = [
 [[package]]
 name = "gpui-builder"
 version = "0.12.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=5bddab408e47087591381fab143a5758681028f1#5bddab408e47087591381fab143a5758681028f1"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=28b97cd8e337b8f8af3ce2c327cd431e9d54b2f0#28b97cd8e337b8f8af3ce2c327cd431e9d54b2f0"
 dependencies = [
  "gpui-pretext",
  "serde",
@@ -2920,8 +2920,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-design"
-version = "0.12.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=5bddab408e47087591381fab143a5758681028f1#5bddab408e47087591381fab143a5758681028f1"
+version = "0.12.2"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=28b97cd8e337b8f8af3ce2c327cd431e9d54b2f0#28b97cd8e337b8f8af3ce2c327cd431e9d54b2f0"
 dependencies = [
  "serde",
 ]
@@ -2929,7 +2929,7 @@ dependencies = [
 [[package]]
 name = "gpui-pretext"
 version = "0.12.0"
-source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=5bddab408e47087591381fab143a5758681028f1#5bddab408e47087591381fab143a5758681028f1"
+source = "git+https://github.com/pierreaubert/gpui-toolkit?rev=28b97cd8e337b8f8af3ce2c327cd431e9d54b2f0#28b97cd8e337b8f8af3ce2c327cd431e9d54b2f0"
 dependencies = [
  "hashbrown 0.17.2",
  "unicode-bidi",
@@ -7307,7 +7307,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-callback-metrics"
-version = "0.7.23"
+version = "0.8.0"
 dependencies = [
  "cpal",
  "driver-common",
@@ -7397,7 +7397,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-ctl"
-version = "0.7.23"
+version = "0.8.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -7720,7 +7720,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-gpui-toolkit-gpui-wgpu"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -8629,7 +8629,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-tray"
-version = "0.7.23"
+version = "0.8.0"
 dependencies = [
  "env_logger",
  "ksni",

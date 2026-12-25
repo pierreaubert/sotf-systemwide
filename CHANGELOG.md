@@ -1,12 +1,12 @@
 # Systemwide release notes
 
 Workspace (pkg) versions and the daemon crate version are independent: the
-installer is `0.7.x` while `sotf-daemon` is `0.1.x`. The mapping for each
+installer is `0.8.x` while `sotf-daemon` is `0.1.x`. The mapping for each
 release is recorded here.
 
 ## [Unreleased]
 
-## 0.7.24 (daemon 0.1.43)
+## 0.8.0 (daemon 0.1.43)
 
 - **ConfigBar SwiftUI UX, density & visual snapshot coverage**:
   - Removed duplicate `chevron.down` icons inside macOS 15 `.menuStyle(.borderlessButton)` menus in `OutputProfilesView` (`ProfileDetailHeader`) and hid the redundant `"Device"` label on the Output Device picker.
