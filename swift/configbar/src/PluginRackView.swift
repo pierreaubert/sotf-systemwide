@@ -60,7 +60,7 @@ struct PluginRackView: View {
                         showingAddSheet = true
                         loadAvailablePlugins()
                     }) {
-                        if loadingAvailablePlugins {
+                        if loadingAvailablePlugins && !refreshGate.isRefreshing {
                             ProgressView()
                                 .controlSize(.small)
                             Text("Loading Plugins…")
@@ -1337,6 +1337,12 @@ struct PluginEditSheet: View {
     }
 
     private func parameterSummary() -> String {
+        if plugin.pluginType == "eq" {
+            let bands = (draftParameters["filters"] as? [[String: Any]])?.count
+                ?? (draftParameters["channel_filters"] as? [[[String: Any]]])?.reduce(0) { $0 + $1.count }
+                ?? 0
+            return bands > 0 ? "\(bands) band\(bands == 1 ? "" : "s")" : "No bands"
+        }
         let count = draftParameters.count
         return count > 0 ? "\(count) parameter\(count == 1 ? "" : "s")" : "Default parameters"
     }

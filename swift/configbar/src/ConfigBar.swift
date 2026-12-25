@@ -2631,54 +2631,51 @@ struct ConfigurationView: View {
 
                 // Scrollable configuration content
                 ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 20) {
+                    VStack(spacing: 12) {
 
             GroupBox(label: Label("HAL Input (from macOS apps)", systemImage: "waveform.path")) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("The HAL driver captures audio from macOS applications")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                HStack(spacing: 8) {
+                    Text("Input Channels:")
+                        .font(.callout.weight(.medium))
+                        .frame(width: 112, alignment: .leading)
 
-                    HStack {
-                        Text("Input Channels:")
-                            .font(.headline)
-
-                        Picker("", selection: $halInputChannels) {
-                            ForEach(channelOptions, id: \.self) { count in
-                                Text("\(count) channel\(count == 1 ? "" : "s")").tag(count)
-                            }
-                        }
-                        .pickerStyle(.menu)
-                        .frame(width: 150)
-                        .onChange(of: halInputChannels) { _, newValue in
-                            syncMeterArrays(inputChannels: newValue)
-                            if programmaticInputChannelSync {
-                                programmaticInputChannelSync = false
-                                return
-                            }
-                            applyHALConfiguration()
-                        }
-
-                        Spacer()
-
-                        HStack(spacing: 4) {
-                            Image(systemName: "info.circle")
-                                .foregroundColor(.blue)
-                            Text("Usually 2 for stereo")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                    Picker("", selection: $halInputChannels) {
+                        ForEach(channelOptions, id: \.self) { count in
+                            Text("\(count) channel\(count == 1 ? "" : "s")").tag(count)
                         }
                     }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .frame(width: 150)
+                    .onChange(of: halInputChannels) { _, newValue in
+                        syncMeterArrays(inputChannels: newValue)
+                        if programmaticInputChannelSync {
+                            programmaticInputChannelSync = false
+                            return
+                        }
+                        applyHALConfiguration()
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "info.circle")
+                            .foregroundColor(.blue)
+                        Text("Captures macOS audio (usually 2 for stereo)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                 }
-                .padding()
+                .padding(10)
             }
 
             // Audio Output Section
             GroupBox(label: Label("Audio Output (to speakers)", systemImage: "hifispeaker")) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
                         Text("Output Device:")
-                            .font(.headline)
+                            .font(.callout.weight(.medium))
+                            .frame(width: 112, alignment: .leading)
 
                         Picker("Device", selection: $selectedDevice) {
                             if physicalOutputDevices.isEmpty {
@@ -2703,6 +2700,7 @@ struct ConfigurationView: View {
                             }
                         }
                         .pickerStyle(.menu)
+                        .labelsHidden()
                         .accessibilityIdentifier("audio.outputDevicePicker")
                         .onChange(of: selectedDevice) { _, newDevice in
                             guard !newDevice.isEmpty else { return }
@@ -2787,9 +2785,10 @@ struct ConfigurationView: View {
 
                     Divider()
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("Output Channels:")
-                            .font(.headline)
+                            .font(.callout.weight(.medium))
+                            .frame(width: 112, alignment: .leading)
 
                         Picker("", selection: $halOutputChannels) {
                             ForEach(outputChannelOptions, id: \.self) { count in
@@ -2797,6 +2796,7 @@ struct ConfigurationView: View {
                             }
                         }
                         .pickerStyle(.menu)
+                        .labelsHidden()
                         .frame(width: 150)
                         .accessibilityIdentifier("audio.outputChannelsPicker")
                         .onChange(of: halOutputChannels) { _, newValue in
@@ -2825,9 +2825,18 @@ struct ConfigurationView: View {
 
                     Divider()
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Text("Volume:")
-                        Slider(value: $volume, in: 0...1)
+                            .font(.callout.weight(.medium))
+                            .frame(width: 112, alignment: .leading)
+                        HighContrastSlider(
+                            value: Binding(
+                                get: { Double(volume) },
+                                set: { volume = Float($0) }
+                            ),
+                            range: 0...1,
+                            step: 0.01
+                        )
                             .onChange(of: volume) { _, newVolume in
                                 if programmaticVolumeSync {
                                     programmaticVolumeSync = false
@@ -2857,15 +2866,16 @@ struct ConfigurationView: View {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
                             }
                         Text("\(Int(volume * 100))%")
-                            .frame(width: 50)
+                            .monospacedDigit()
+                            .frame(width: 44, alignment: .trailing)
                     }
                 }
-                .padding()
+                .padding(10)
             }
 
             // Plugin Configuration Section
             GroupBox(label: Label("Outputs & DSP Profiles", systemImage: "hifispeaker.2")) {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Button {
                             loadPluginConfig()
@@ -2918,12 +2928,12 @@ struct ConfigurationView: View {
                         onDeleteProfile: { deleteOutputProfile(id: $0) }
                     )
                 }
-                .padding()
+                .padding(10)
             }
 
             // Security Section
             GroupBox(label: Label("Security", systemImage: "lock.shield")) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Toggle("Encrypt audio data", isOn: $encryptionEnabled)
                             .onChange(of: encryptionEnabled) { _, newValue in
@@ -2978,7 +2988,7 @@ struct ConfigurationView: View {
                         }
                     }
                 }
-                .padding()
+                .padding(10)
             }
             .onAppear {
                 refreshEncryptionStatus()
@@ -2987,7 +2997,7 @@ struct ConfigurationView: View {
 
             // HAL Driver Configuration Section
             GroupBox(label: Label("HAL Driver Configuration", systemImage: "cpu")) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 8) {
                     // Status row
                     HStack {
                         // Driver status
@@ -3134,17 +3144,16 @@ struct ConfigurationView: View {
                     Text("Sample rate and buffer size affect audio quality and latency. Lower buffer sizes reduce latency but may cause audio glitches on slower systems.")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                        .padding(.top, 4)
+                        .padding(.top, 2)
                 }
-                .padding()
+                .padding(10)
             }
             .onAppear {
                 refreshHalConfig()
             }
                     }  // End of scrollable VStack
-                    .padding(.horizontal)
-                    .padding(.top)
-                    .padding(.bottom)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
                     .disabled(!daemonReachable)
                 }  // End of ScrollView
 

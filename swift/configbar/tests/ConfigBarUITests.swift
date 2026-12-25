@@ -627,7 +627,11 @@ final class ConfigBarSnapshotTests: XCTestCase {
         super.tearDown()
     }
 
-    private func render<V: View>(_ view: V, size: NSSize) -> NSBitmapImageRep {
+    private func render<V: View>(
+        _ view: V,
+        size: NSSize,
+        appearance: NSAppearance.Name = .aqua
+    ) -> NSBitmapImageRep {
         let hosting = NSHostingView(rootView: view)
         hosting.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(
@@ -636,7 +640,7 @@ final class ConfigBarSnapshotTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = NSAppearance(named: appearance)
         // Programmatic windows release themselves on close by default; with
         // ARC also owning this instance that double-releases and segfaults
         // in XCTest's teardown memory checker.
@@ -761,5 +765,132 @@ final class ConfigBarSnapshotTests: XCTestCase {
         .background(Color(NSColor.windowBackgroundColor))
         let rep = render(view, size: NSSize(width: 880, height: 320))
         try assertSnapshot(rep, named: "outputs-master-detail")
+    }
+
+    func testOutputsMasterDetailDarkSnapshot() throws {
+        let entries = [
+            OutputRouteEntry(id: "fireface", name: "Fireface UFX+", uid: "fireface", channels: 94, profileID: nil, isLiveRoute: false),
+            OutputRouteEntry(id: "adam", name: "ADAM Audio D3V", uid: "adam", channels: 2, profileID: nil, isLiveRoute: false),
+            OutputRouteEntry(id: "evo8", name: "EVO8", uid: "evo8", isPresent: false, profileID: nil, isLiveRoute: false),
+        ]
+        let view = OutputProfilesView(
+            client: AudioEngineClient(),
+            entries: entries,
+            profiles: [],
+            outputChannels: 2,
+            availableOutputChannels: 94,
+            refreshTrigger: 0,
+            onSwitchRoute: { _, _ in },
+            onAssignProfile: { _, _ in },
+            onSaveProfile: { _, completion in completion(true) },
+            onCreateProfile: { _ in },
+            onRenameProfile: { _, _ in },
+            onDeleteProfile: { _ in }
+        )
+        .frame(width: 880, height: 320)
+        .background(Color(NSColor.windowBackgroundColor))
+        let rep = render(view, size: NSSize(width: 880, height: 320), appearance: .darkAqua)
+        try assertSnapshot(rep, named: "outputs-master-detail-dark")
+    }
+
+    func testConfigurationWindowRendersLightAndDark() throws {
+        // ConfigurationView invokes live CoreAudio discovery and a reconnect
+        // countdown timer on appear, so verify non-empty Light and Dark
+        // rendering (and record PNGs when SOTF_RECORD_SNAPSHOTS=1) without
+        // brittle pixel diffs against host-specific audio hardware.
+        let view = ConfigurationView(
+            client: AudioEngineClient(),
+            onClose: {},
+            onRestartDaemon: {},
+            restartActionTitle: { "Restart Daemon" },
+            onViewDaemonLog: {},
+            onViewConfigBarLog: {}
+        )
+        .frame(width: 960, height: 760)
+        .background(Color(NSColor.windowBackgroundColor))
+
+        let lightRep = render(view, size: NSSize(width: 960, height: 760), appearance: .aqua)
+        XCTAssertGreaterThan(lightRep.pixelsWide, 0)
+        let darkRep = render(view, size: NSSize(width: 960, height: 760), appearance: .darkAqua)
+        XCTAssertGreaterThan(darkRep.pixelsWide, 0)
+        if ProcessInfo.processInfo.environment["SOTF_RECORD_SNAPSHOTS"] == "1" {
+            try assertSnapshot(lightRep, named: "configuration-window-light")
+            try assertSnapshot(darkRep, named: "configuration-window-dark")
+        }
+    }
+
+    func testPluginEditEQAndCompressorSnapshots() throws {
+        let eqPlugin = PluginInstance(
+            index: 0,
+            pluginType: "eq",
+            pluginName: "Parametric EQ",
+            parameters: [
+                "filters": [
+                    ["filter_type": "Lowshelf", "freq": 80.0, "q": 0.7, "db_gain": 2.5],
+                    ["filter_type": "Peak", "freq": 1000.0, "q": 1.4, "db_gain": -1.5],
+                    ["filter_type": "Highshelf", "freq": 8000.0, "q": 0.7, "db_gain": 1.0],
+                ]
+            ],
+            inputChannels: 2
+        )
+        let eqSheet = PluginEditSheet(
+            plugin: eqPlugin,
+            descriptors: [],
+            onApply: { _ in true },
+            onCancel: {},
+            onClose: {}
+        )
+        .frame(width: 720, height: 520)
+        .background(Color(NSColor.windowBackgroundColor))
+        let eqRep = render(eqSheet, size: NSSize(width: 720, height: 520), appearance: .darkAqua)
+        try assertSnapshot(eqRep, named: "plugin-edit-eq-dark")
+
+        let compPlugin = PluginInstance(
+            index: 1,
+            pluginType: "compressor",
+            pluginName: "Compressor",
+            parameters: [
+                "threshold_db": -18.0,
+                "ratio": 4.0,
+                "attack_ms": 5.0,
+                "release_ms": 50.0,
+                "knee_db": 6.0,
+                "makeup_gain_db": 2.0,
+                "mix": 1.0,
+            ],
+            inputChannels: 2
+        )
+        let compSheet = PluginEditSheet(
+            plugin: compPlugin,
+            descriptors: [],
+            onApply: { _ in true },
+            onCancel: {},
+            onClose: {}
+        )
+        .frame(width: 720, height: 520)
+        .background(Color(NSColor.windowBackgroundColor))
+        let compRep = render(compSheet, size: NSSize(width: 720, height: 520), appearance: .aqua)
+        try assertSnapshot(compRep, named: "plugin-edit-compressor-light")
+    }
+
+    func testAddPluginSheetSnapshot() throws {
+        let plugins = [
+            AvailablePlugin(type_: "eq", name: "Parametric EQ", description: "Multi-band parametric equalizer", category: "EQ & Tone", maturity: "Prod", defaultParameters: [:], parameters: []),
+            AvailablePlugin(type_: "compressor", name: "Compressor", description: "Dynamic range compressor", category: "Dynamics", maturity: "Prod", defaultParameters: [:], parameters: []),
+            AvailablePlugin(type_: "limiter", name: "Limiter", description: "True-peak brickwall limiter", category: "Dynamics", maturity: "Prod", defaultParameters: [:], parameters: []),
+            AvailablePlugin(type_: "upmixer", name: "Upmixer", description: "Stereo to surround upmixer", category: "Spatial", maturity: "Prod", defaultParameters: [:], parameters: []),
+            AvailablePlugin(type_: "delay", name: "Delay", description: "Channel alignment delay", category: "Routing", maturity: "Prod", defaultParameters: [:], parameters: []),
+        ]
+        let sheet = AddPluginSheet(
+            availablePlugins: plugins,
+            isLoading: false,
+            channelCount: 2,
+            onAdd: { _, _ in },
+            onCancel: {}
+        )
+        .frame(width: 820, height: 620)
+        .background(Color(NSColor.windowBackgroundColor))
+        let rep = render(sheet, size: NSSize(width: 820, height: 620), appearance: .darkAqua)
+        try assertSnapshot(rep, named: "add-plugin-sheet-dark")
     }
 }

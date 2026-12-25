@@ -41,6 +41,26 @@ struct PluginEditorView: View {
                     channelCount: channelCount,
                     onUpdate: onUpdate
                 )
+            case "gain":
+                GainEditor(
+                    parameters: parameters,
+                    onUpdate: onUpdate
+                )
+            case "compressor":
+                CompressorEditor(
+                    parameters: parameters,
+                    onUpdate: onUpdate
+                )
+            case "limiter":
+                LimiterEditor(
+                    parameters: parameters,
+                    onUpdate: onUpdate
+                )
+            case "gate":
+                GateEditor(
+                    parameters: parameters,
+                    onUpdate: onUpdate
+                )
             case "delay":
                 DelayEditor(
                     parameters: parameters,
@@ -163,10 +183,11 @@ struct GainEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Gain:")
-                    .frame(width: 80, alignment: .trailing)
-                Slider(value: $gainDb, in: -60...20, step: 0.1)
+                    .font(.callout.weight(.medium))
+                    .frame(width: 90, alignment: .trailing)
+                HighContrastSlider(value: $gainDb, range: -60...20, step: 0.1)
                     .onChange(of: gainDb) { _, newValue in
                         onUpdate(["gain_db": newValue])
                     }
@@ -211,17 +232,17 @@ struct DelayEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: 12) {
                 Text("Mode")
-                    .frame(width: 150, alignment: .trailing)
-                    .font(.caption)
+                    .font(.callout.weight(.medium))
+                    .fixedSize()
                 Picker("", selection: $perChannel) {
                     Text("Same for all channels").tag(false)
                     Text("Per channel").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 300)
+                .frame(width: 280)
                 .onChange(of: perChannel) { _, _ in applyModeChange() }
             }
 
@@ -531,17 +552,17 @@ struct EQEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            HStack(spacing: 12) {
                 Text("Mode")
-                    .frame(width: 150, alignment: .trailing)
-                    .font(.caption)
+                    .font(.callout.weight(.medium))
+                    .fixedSize()
                 Picker("", selection: $perChannel) {
                     Text("Same for all channels").tag(false)
                     Text("Per channel").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 300)
+                .frame(width: 280)
                 .onChange(of: perChannel) { _, _ in applyModeChange() }
             }
 
@@ -739,7 +760,8 @@ struct EQBandRow: View {
                     Text(type_.capitalized).tag(type_)
                 }
             }
-            .frame(width: 90)
+            .labelsHidden()
+            .frame(width: 112)
             .onChange(of: filterType) { _, _ in emitUpdate() }
 
             Text("Hz:")
@@ -765,7 +787,8 @@ struct EQBandRow: View {
         }
         .onAppear {
             usesRoomEQKeys = filter["freq"] != nil || filter["db_gain"] != nil
-            filterType = filter["filter_type"] as? String ?? "peak"
+            let rawType = (filter["filter_type"] as? String ?? "peak").lowercased()
+            filterType = filterTypes.contains(rawType) ? rawType : "peak"
             frequency = filter["freq"] as? Double
                 ?? filter["frequency"] as? Double
                 ?? 1000.0
@@ -849,10 +872,12 @@ struct CompressorEditor: View {
     }
 
     private func paramSlider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>, unit: String) -> some View {
-        HStack {
+        let step = (range.upperBound - range.lowerBound) / 100.0
+        return HStack(spacing: 8) {
             Text(label)
-                .frame(width: 80, alignment: .trailing)
-            Slider(value: value, in: range)
+                .font(.callout.weight(.medium))
+                .frame(width: 90, alignment: .trailing)
+            HighContrastSlider(value: value, range: range, step: step)
                 .onChange(of: value.wrappedValue) { _, _ in emitUpdate() }
             Text("\(value.wrappedValue, specifier: "%.1f") \(unit)")
                 .frame(width: 80, alignment: .trailing)
@@ -893,10 +918,12 @@ struct LimiterEditor: View {
     }
 
     private func paramSlider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>, unit: String) -> some View {
-        HStack {
+        let step = (range.upperBound - range.lowerBound) / 100.0
+        return HStack(spacing: 8) {
             Text(label)
-                .frame(width: 80, alignment: .trailing)
-            Slider(value: value, in: range)
+                .font(.callout.weight(.medium))
+                .frame(width: 90, alignment: .trailing)
+            HighContrastSlider(value: value, range: range, step: step)
                 .onChange(of: value.wrappedValue) { _, _ in emitUpdate() }
             Text("\(value.wrappedValue, specifier: "%.1f") \(unit)")
                 .frame(width: 80, alignment: .trailing)
@@ -945,10 +972,12 @@ struct GateEditor: View {
     }
 
     private func paramSlider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>, unit: String) -> some View {
-        HStack {
+        let step = (range.upperBound - range.lowerBound) / 100.0
+        return HStack(spacing: 8) {
             Text(label)
-                .frame(width: 80, alignment: .trailing)
-            Slider(value: value, in: range)
+                .font(.callout.weight(.medium))
+                .frame(width: 90, alignment: .trailing)
+            HighContrastSlider(value: value, range: range, step: step)
                 .onChange(of: value.wrappedValue) { _, _ in emitUpdate() }
             Text("\(value.wrappedValue, specifier: "%.1f") \(unit)")
                 .frame(width: 80, alignment: .trailing)

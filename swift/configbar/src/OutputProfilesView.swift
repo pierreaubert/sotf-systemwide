@@ -275,15 +275,10 @@ struct ProfileDetailHeader: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(entry.name)
-                            .font(.headline)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.down")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    Text(entry.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
@@ -334,11 +329,7 @@ struct ProfileDetailHeader: View {
                     Divider()
                     Button("New profile for this output…", action: onCreateProfile)
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(currentProfile?.name ?? entry.profileID ?? "Default")
-                        Image(systemName: "chevron.down")
-                            .font(.caption)
-                    }
+                    Text(currentProfile?.name ?? entry.profileID ?? "Default")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()

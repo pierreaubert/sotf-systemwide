@@ -6,6 +6,14 @@ release is recorded here.
 
 ## [Unreleased]
 
+## 0.7.24 (daemon 0.1.43)
+
+- **ConfigBar SwiftUI UX, density & visual snapshot coverage**:
+  - Removed duplicate `chevron.down` icons inside macOS 15 `.menuStyle(.borderlessButton)` menus in `OutputProfilesView` (`ProfileDetailHeader`) and hid the redundant `"Device"` label on the Output Device picker.
+  - Tightened `ConfigurationView` section spacing/padding, aligned input/output/volume labels on a shared column, switched volume and `Gain`/`Compressor`/`Limiter`/`Gate` editors to `HighContrastSlider` for Light Mode thumb legibility, and prevented duplicate spinners in `PluginRackView`.
+  - Normalized `EQBandRow` filter types case-insensitively so capitalized filter types (`Peak`, `Lowshelf`, `Highshelf`) display instead of blank pickers, routed `gain`/`compressor`/`limiter`/`gate` to their native editors in `PluginEditorView`, left-aligned the `EQEditor` Mode switcher, and displayed band counts in `PluginEditSheet`.
+  - Expanded `ConfigBarSnapshotTests` with Light & Dark visual snapshots covering `ConfigurationView`, `OutputProfilesView`, `PluginEditSheet` (EQ & Compressor), and `AddPluginSheet`.
+
 ## 0.7.23 (daemon 0.1.43)
 
 - **HAL daemon heartbeat deadlock fix**: fixed
