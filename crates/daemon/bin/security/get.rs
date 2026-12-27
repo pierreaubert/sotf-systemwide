@@ -48,9 +48,11 @@ pub(super) fn get_current_uid() -> u32 {
     }
 }
 
-/// Get peer UID from socket file descriptor
+/// Get peer UID and PID from socket file descriptor (macOS).
 #[cfg(target_os = "macos")]
-pub(super) fn get_peer_uid(fd: std::os::unix::io::RawFd) -> Result<u32, String> {
+pub(super) fn get_peer_uid_and_pid(
+    fd: std::os::unix::io::RawFd,
+) -> Result<(u32, Option<u32>), String> {
     let mut uid: libc::uid_t = 0;
     let mut gid: libc::gid_t = 0;
 
@@ -64,11 +66,31 @@ pub(super) fn get_peer_uid(fd: std::os::unix::io::RawFd) -> Result<u32, String> 
         ));
     }
 
-    Ok(uid)
+    let mut pid: libc::pid_t = 0;
+    let mut pid_len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SAFETY: getsockopt(SOL_LOCAL, LOCAL_PEERPID) writes a pid_t into `pid`.
+    let pid_res = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERPID,
+            &mut pid as *mut libc::pid_t as *mut libc::c_void,
+            &mut pid_len,
+        )
+    };
+    let peer_pid = if pid_res == 0 && pid > 0 {
+        Some(pid as u32)
+    } else {
+        None
+    };
+
+    Ok((uid, peer_pid))
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn get_peer_uid(fd: std::os::unix::io::RawFd) -> Result<u32, String> {
+pub(super) fn get_peer_uid_and_pid(
+    fd: std::os::unix::io::RawFd,
+) -> Result<(u32, Option<u32>), String> {
     use std::mem::MaybeUninit;
 
     let mut cred = MaybeUninit::<libc::ucred>::uninit();
@@ -94,7 +116,55 @@ pub(super) fn get_peer_uid(fd: std::os::unix::io::RawFd) -> Result<u32, String> 
 
     // SAFETY: getsockopt succeeded, cred is initialized
     let cred = unsafe { cred.assume_init() };
-    Ok(cred.uid)
+    let peer_pid = if cred.pid > 0 {
+        Some(cred.pid as u32)
+    } else {
+        None
+    };
+    Ok((cred.uid, peer_pid))
+}
+
+/// Resolve the connecting peer's executable basename from its PID (Linux).
+#[cfg(target_os = "linux")]
+pub fn resolve_peer_executable_name(pid: u32) -> Option<String> {
+    if let Ok(exe_path) = std::fs::read_link(format!("/proc/{pid}/exe"))
+        && let Some(name) = exe_path.file_name().and_then(|s| s.to_str())
+    {
+        return Some(name.to_string());
+    }
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Resolve the connecting peer's executable basename from its PID (macOS).
+#[cfg(target_os = "macos")]
+pub fn resolve_peer_executable_name(pid: u32) -> Option<String> {
+    // PROC_PIDPATHINFO_MAXSIZE is 4 * MAXPATHLEN = 4096 bytes on Darwin.
+    const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+    unsafe extern "C" {
+        fn proc_pidpath(pid: libc::c_int, buffer: *mut libc::c_void, buffersize: u32)
+        -> libc::c_int;
+    }
+
+    let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+    // SAFETY: `buf` is valid writable memory of length `PROC_PIDPATHINFO_MAXSIZE`.
+    let len = unsafe {
+        proc_pidpath(
+            pid as libc::c_int,
+            buf.as_mut_ptr() as *mut libc::c_void,
+            buf.len() as u32,
+        )
+    };
+    if len <= 0 {
+        return None;
+    }
+    let raw = String::from_utf8_lossy(&buf[..len as usize]);
+    std::path::Path::new(raw.as_ref())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(ToOwned::to_owned)
 }
 
 /// Daemon-private key path. Lab runtime overrides keep this out of the real

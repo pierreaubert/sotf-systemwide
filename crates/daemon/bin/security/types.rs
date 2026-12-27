@@ -9,20 +9,31 @@ pub struct EncryptionStatus {
     pub key_path: String,
 }
 
-/// Per-UID command authorization classes.
+/// Verified identity of a connecting IPC peer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerCredentials {
+    pub uid: u32,
+    pub pid: Option<u32>,
+    pub executable_name: Option<String>,
+}
+
+/// Per-UID and process-identity command authorization classes.
 ///
 /// Most callers run as the daemon's own UID (full access). The macOS HAL
 /// runs inside `coreaudiod` (UID 202) and only needs status / config /
 /// encryption-key visibility -- it must NOT be able to load arbitrary
-/// plugin chains, change devices, or shut the daemon down. Root is given
-/// the same broad access as the owning UID since on macOS that is the
-/// administrator running the daemon manually for debugging.
+/// plugin chains, change devices, or shut the daemon down. External plugin
+/// workers (`sotf-external-plugin-worker`) run under the same UID as the
+/// daemon but host untrusted third-party binaries and must be denied every
+/// IPC command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeerClass {
-    /// Same-UID caller (or root) -- all commands allowed.
+    /// Same-UID trusted caller (or root) -- all commands allowed.
     Owner,
     /// macOS `_coreaudiod` (UID 202) -- restricted HAL-protocol commands only.
     CoreAudioD,
+    /// Sandboxed external plugin worker -- zero commands allowed.
+    UntrustedWorker,
 }
 
 #[cfg(not(all(target_os = "macos", feature = "hal")))]

@@ -9,9 +9,12 @@ use super::misc::{
     MAX_USER_AUDIO_FILE_BYTES, daemon_session_key_path_from_env, hal_session_key_path_from_env,
     secure_socket_path_from_env, secure_socket_path_from_env_for_platform, validate_user_load_path,
 };
-use super::peer_class::classify_peer;
-use super::peer_class::peer_allows_command;
-use super::types::PeerClass;
+use super::peer_class::{
+    classify_peer, classify_peer_credentials, is_external_plugin_worker_name, peer_allows_command,
+};
+use super::types::{PeerClass, PeerCredentials};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::get::resolve_peer_executable_name;
 #[cfg(not(all(target_os = "macos", feature = "hal")))]
 use super::types::encryption_impl;
 pub use encryption_impl::KeyManager;
@@ -476,6 +479,102 @@ fn test_peer_allows_command_coreaudiod_restricted() {
             cmd
         );
     }
+}
+
+#[test]
+fn test_external_plugin_worker_name_matching() {
+    for worker in [
+        "sotf-external-plugin-worker",
+        "sotf-external-plugin-worker.exe",
+        "SOTF-EXTERNAL-PLUGIN-WORKER",
+        "sotf-external-plugin-worker (deleted)",
+        "sotf-external-p",
+        " sotf-external-p \n",
+    ] {
+        assert!(
+            is_external_plugin_worker_name(worker),
+            "expected '{worker}' to be identified as external plugin worker"
+        );
+    }
+    for trusted in [
+        "sotf-ctl",
+        "sotf-tray",
+        "ConfigBar",
+        "sotf-daemon",
+        "sotf-desktop",
+        "sotf-external",
+    ] {
+        assert!(
+            !is_external_plugin_worker_name(trusted),
+            "expected '{trusted}' NOT to be identified as external plugin worker"
+        );
+    }
+}
+
+#[test]
+fn test_classify_peer_credentials_isolates_same_uid_and_root_workers() {
+    let same_uid_worker = PeerCredentials {
+        uid: 1000,
+        pid: Some(4242),
+        executable_name: Some("sotf-external-plugin-worker".to_string()),
+    };
+    assert_eq!(
+        classify_peer_credentials(&same_uid_worker, 1000),
+        PeerClass::UntrustedWorker
+    );
+
+    let root_worker = PeerCredentials {
+        uid: 0,
+        pid: Some(4243),
+        executable_name: Some("sotf-external-p".to_string()),
+    };
+    assert_eq!(
+        classify_peer_credentials(&root_worker, 1000),
+        PeerClass::UntrustedWorker
+    );
+
+    let trusted_ctl = PeerCredentials {
+        uid: 1000,
+        pid: Some(4244),
+        executable_name: Some("sotf-ctl".to_string()),
+    };
+    assert_eq!(
+        classify_peer_credentials(&trusted_ctl, 1000),
+        PeerClass::Owner
+    );
+}
+
+#[test]
+fn test_peer_allows_command_untrusted_worker_denies_all() {
+    for cmd in [
+        "ping",
+        "status",
+        "get_snapshot",
+        "driver_status",
+        "encryption_status",
+        "load_plugins",
+        "load_plugin_artifact_path",
+        "set_device",
+        "set_output_route",
+        "shutdown",
+    ] {
+        assert!(
+            !peer_allows_command(PeerClass::UntrustedWorker, cmd),
+            "UntrustedWorker must NOT be allowed to run '{cmd}'"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn test_resolve_peer_executable_name_for_current_process() {
+    let exe = resolve_peer_executable_name(std::process::id())
+        .expect("current process executable basename should resolve on Unix");
+    assert!(!exe.is_empty());
+    assert!(
+        !is_external_plugin_worker_name(&exe),
+        "test runner binary '{exe}' must not be classified as external plugin worker"
+    );
 }
 
 /// Verify that after `KeyManager::default()` publishes the HAL key

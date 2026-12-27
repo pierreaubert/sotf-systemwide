@@ -31,7 +31,7 @@ use super::plugin_artifact::{PluginArtifactPlan, plan_plugin_artifact};
 use super::response::Response;
 use super::response::serialize_response_safely;
 use super::security::{
-    KeyManager, PeerClass, classify_peer, current_uid as security_current_uid,
+    KeyManager, PeerClass, classify_peer_credentials, current_uid as security_current_uid,
     ensure_secure_socket_dir, peer_allows_command, validate_user_load_path,
     verify_peer_credentials,
 };
@@ -5242,11 +5242,22 @@ impl SystemwideController {
                     }
 
                     let peer_class = match verify_peer_credentials(&stream) {
-                        Ok(peer_uid) => {
-                            let class = classify_peer(peer_uid, security_current_uid());
+                        Ok(creds) => {
+                            let class =
+                                classify_peer_credentials(&creds, security_current_uid());
+                            if class == PeerClass::UntrustedWorker {
+                                log::warn!(
+                                    "Rejected untrusted worker connection (UID {}, PID {:?}, exe {:?})",
+                                    creds.uid,
+                                    creds.pid,
+                                    creds.executable_name
+                                );
+                                continue;
+                            }
                             log::debug!(
-                                "Accepted connection from UID {} (class {:?})",
-                                peer_uid,
+                                "Accepted connection from UID {} PID {:?} (class {:?})",
+                                creds.uid,
+                                creds.pid,
                                 class
                             );
                             class

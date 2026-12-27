@@ -1,4 +1,22 @@
-use super::types::PeerClass;
+use super::types::{PeerClass, PeerCredentials};
+
+/// Canonical binary name of the out-of-process external plugin worker.
+const EXTERNAL_PLUGIN_WORKER_BIN: &str = "sotf-external-plugin-worker";
+/// Linux `/proc/<pid>/comm` truncates task names to 15 bytes (`TASK_COMM_LEN - 1`).
+const EXTERNAL_PLUGIN_WORKER_COMM_PREFIX: &str = "sotf-external-p";
+
+/// Returns `true` when an executable basename or Linux `comm` string identifies
+/// an isolated external plugin worker process.
+pub fn is_external_plugin_worker_name(raw_name: &str) -> bool {
+    let trimmed = raw_name.trim();
+    let without_deleted = trimmed.strip_suffix(" (deleted)").unwrap_or(trimmed);
+    let normalized = without_deleted
+        .strip_suffix(".exe")
+        .or_else(|| without_deleted.strip_suffix(".EXE"))
+        .unwrap_or(without_deleted)
+        .to_ascii_lowercase();
+    normalized == EXTERNAL_PLUGIN_WORKER_BIN || normalized == EXTERNAL_PLUGIN_WORKER_COMM_PREFIX
+}
 
 /// Classify an authenticated peer UID into a permission class.
 ///
@@ -16,9 +34,24 @@ pub fn classify_peer(peer_uid: u32, daemon_uid: u32) -> PeerClass {
     }
     // verify_peer_credentials() would have rejected the connection long
     // before we reach this point for any other UID. Treat as CoreAudioD
-    // (the most restricted class) as a defense-in-depth fallback.
+    // (restricted read-only class) as a defense-in-depth fallback.
     let _ = peer_uid;
     PeerClass::CoreAudioD
+}
+
+/// Classify verified peer credentials (UID + optional PID / executable name).
+///
+/// External plugin workers are classified as `PeerClass::UntrustedWorker`
+/// regardless of UID (even when running under `daemon_uid` or root).
+pub fn classify_peer_credentials(creds: &PeerCredentials, daemon_uid: u32) -> PeerClass {
+    if creds
+        .executable_name
+        .as_deref()
+        .is_some_and(is_external_plugin_worker_name)
+    {
+        return PeerClass::UntrustedWorker;
+    }
+    classify_peer(creds.uid, daemon_uid)
 }
 
 /// Whether a peer of the given class may invoke the named command.
@@ -29,6 +62,7 @@ pub fn classify_peer(peer_uid: u32, daemon_uid: u32) -> PeerClass {
 pub fn peer_allows_command(class: PeerClass, command_name: &str) -> bool {
     match class {
         PeerClass::Owner => true,
+        PeerClass::UntrustedWorker => false,
         PeerClass::CoreAudioD => matches!(
             command_name,
             // HAL needs to query driver / encryption state so it can
