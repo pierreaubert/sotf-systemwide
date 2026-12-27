@@ -1,5 +1,48 @@
 # Systemwide Architecture
 
+**Date:** 2026-12-27
+**Version:** 0.1
+**Author:** SotF project maintainers
+
+
+This document describes the systemwide audio subsystem: a background daemon, a platform capture driver, and control clients that share one plugin chain and one output device. The daemon owns pipeline state. The HAL driver presents the virtual device on macOS. Control clients request changes through JSON lines over a per-user socket and never mutate pipeline state directly.
+
+## Scope and platform paths
+
+The macOS path uses the CoreAudio HAL driver and encrypted shared memory. The Linux path uses a PipeWire virtual sink and monitor capture, with CPAL capture as the explicit ALSA-only option. The Windows path uses a virtual cable, a separate playback device, and a named pipe. Every path runs the same plugin chain and the same daemon IPC surface. The full component review, state-ownership analysis, and use-case diagrams remain in [Annex A: Original architecture review](#annex-a-original-architecture-review).
+
+## Component view
+
+The daemon reads captured frames through the `AudioDriver` trait, runs the engine and plugin chain, and writes to the physical output through CPAL. Control clients connect over the per-user socket. The shared-memory transport carries frames, geometry, volume, and mute state between the HAL driver and the daemon. The daemon rotates the shared-audio key once per process lifetime and publishes a daemon-private copy plus a mode-0600 HAL-readable copy. The HAL-readable copy exists because sandboxed CoreAudio cannot read the private path. Both copies stay inside the same-UID trust boundary.
+
+## Runtime boundaries
+
+Pipeline-changing IPC commands, automatic playback startup, and driver-initiated reconfiguration share one transition lock. Snapshot reads take the same lock. `engine_ready` commits only after the physical output stream reports its first hardware callback. Startup failure leaves readiness false and enters transactional pipeline recovery. When HAL capture resumes after at least thirty seconds idle, the daemon transactionally rebuilds the currently applied physical playback stream once.
+
+A daemon acquires process-lifetime ownership locks for its canonicalized control socket, HAL shared memory, HAL-readable key copy, and daemon-private key before construction, key rotation, or stale-socket cleanup. Distinct control sockets therefore cannot share and rotate one active transport. Runtime parents are checked for ownership and tightened to `0700` when user-owned. The explicit legacy `/tmp/autoeq_audio.sock` mode is the only shared-sticky-directory exception and never uses a symlink. SIGINT and SIGTERM perform the same shutdown path as an IPC shutdown and remove only the daemon's verified Unix socket.
+
+## IPC model
+
+Commands arrive as JSON lines on the per-user socket. Mutations run behind bounded deadlines and the transition lock. `ping` does not acquire engine, pipeline, driver, or key-manager state locks. `get_metering` returns a complete cached observation during a pipeline transition, with its original generation and observation age and availability. Before any observation exists, the zero payload is explicitly unavailable and its generation is null. `dump_state` reports metering and pipeline-reload request latency, response size, and budget-exceed telemetry for release diagnostics. Audio load requests accept only canonicalized, same-owner, non-symlink regular files from 1 byte through 64 GiB and verify device and inode before the engine opens them.
+
+## Use cases
+
+The review covers these use cases in detail. Start the toolbar: the Configbar adopts a reachable daemon instead of terminating processes it did not launch. Play music: the daemon captures the system mix, runs the plugin chain, and writes to the physical output. Add a plugin: graph candidates validate and apply transactionally, and Configbar keeps the rack for linear topology and opens the graph editor for DAG topology. Rotate the encryption key: the daemon rotates once per process lifetime before opening the transport. Reconfigure the driver: Configbar submits one generation-checked `apply_configuration` transaction, the daemon validates the complete requested format and physical output before mutating HAL or the engine, ramps active output to mute during replacement, and restores the complete previous driver format and pipeline when the transition fails.
+
+## Installation and upgrade lifecycle
+
+The macOS installer registers the daemon and Configbar as per-user LaunchAgents and reports its active lifecycle step in Installer. Package script output is retained at `/Library/Logs/SotF/installer.log` and the postinstall smoke test polls with per-poll progress lines and fails fast on confirmed terminal faults. When the previously selected output device is offline, the daemon falls back to the default-safe output and keeps the missing selection as the desired device. Snapshots show this as an `output_device_fallback` warning. Only a daemon with no safe output at all warns without failing the install.
+
+## Maintenance policy
+
+The review in [Annex A: Original architecture review](#annex-a-original-architecture-review) records the October 2026 audit hardening work, the invariants to preserve, the proposed migration plan, and the architecture improvement proposals. The invariants matter most for future changes: the virtual device stays an input source only, virtual and loopback devices never become the physical output, and pipeline transitions stay transactional. Debugging without installing uses `just systemwide-lab` and the isolated lab driver with `SOTF_SYSTEMWIDE_DRIVER=lab` in temporary runtime directories. Device-loss, sleep and wake, helper-resurrection, and captured-audio scenarios still require additional simulator and installed-system evidence.
+
+## Measurement boundaries
+
+`just bench-hal-transport` covers 2/8/32 channels, 48/96/192 kHz, and 64/128/512 frames in encrypted and plaintext modes, idle and under control churn. `just bench-ipc-control` measures ping, snapshot, and metering tails through fresh connections. `just bench-lab-latency` verifies sequence-marked PCM with unity and half gain. These host fixtures do not qualify physical audio deadlines or installed-HAL lifecycle behavior. Native Windows execution of the new Windows gate has not yet been performed.
+
+## Annex A: Original architecture review
+
 This document reviews the current `crates/systemwide` architecture and records a
 direction for making state ownership clearer and the system easier to debug
 without installing the macOS HAL package for every test cycle.
@@ -1681,3 +1724,20 @@ work. The separate maximum response target is a 1 s liveness guard. Both are
 control-path regression targets; host scheduling outliers remain in the results.
 These tests do not generate native CoreAudio notifications, exercise Windows
 TCP authentication or measure native audio callbacks/physical loopback latency.
+
+## Annex B: Glossary and acronyms
+
+| Term | Definition |
+|---|---|
+| <a id="glossary-hal"></a>HAL | Hardware Abstraction Layer. On macOS, the CoreAudio HAL driver presents the SotF virtual device and exchanges audio with the daemon through shared memory. |
+| <a id="glossary-ipc"></a>IPC | Inter-process communication. The daemon accepts JSON line commands over a per-user Unix domain socket or a Windows named pipe. |
+| <a id="glossary-dsp"></a>DSP | Digital signal processing. The plugin chain applies effects such as equalization and upmixing to captured audio. |
+| <a id="glossary-json"></a>JSON | JavaScript Object Notation. The wire format for one command or response per line on the control socket. |
+| <a id="glossary-uid"></a>UID | User ID. The daemon trusts processes that share the owning user ID and restricts socket access to that user. |
+| <a id="glossary-ae"></a>AEAD | Authenticated encryption with associated data. ChaCha20-Poly1305 provides the encrypted HAL transport. |
+| <a id="glossary-cpal"></a>CPAL | Cross-platform audio library. The daemon uses CPAL for physical capture and playback on non-HAL paths. |
+| <a id="glossary-spsc"></a>SPSC | Single-producer single-consumer. The capture queue lets one audio thread write frames and one consumer thread read them. |
+| <a id="glossary-qos"></a>QoS | Quality of service. The daemon schedules audio work with platform QoS classes so playback keeps its deadline. |
+| <a id="glossary-cas"></a>CAS | Compare-and-swap. The shared-memory header uses acquire and release atomics so the daemon and driver agree on geometry and volume. |
+| <a id="glossary-shm"></a>Shared memory | A memory region shared between the HAL driver and the daemon. The v8 protocol carries frames, geometry, and volume state. |
+
