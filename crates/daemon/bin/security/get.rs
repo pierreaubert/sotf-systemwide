@@ -125,13 +125,23 @@ pub(super) fn get_peer_uid_and_pid(
 }
 
 /// Resolve the connecting peer's executable basename from its PID (Linux).
+///
+/// Uses `/proc/<pid>/exe` exclusively so a peer cannot spoof its identity via
+/// user-writable `/proc/<pid>/comm`.
 #[cfg(target_os = "linux")]
 pub fn resolve_peer_executable_name(pid: u32) -> Option<String> {
-    if let Ok(exe_path) = std::fs::read_link(format!("/proc/{pid}/exe"))
-        && let Some(name) = exe_path.file_name().and_then(|s| s.to_str())
-    {
-        return Some(name.to_string());
-    }
+    let exe_path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let name = exe_path.file_name()?;
+    let text = name.to_string_lossy().into_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Read the Linux peer task name from `/proc/<pid>/comm`.
+///
+/// Strictly for additional deny-only worker checks; never use this value to
+/// authorize a peer.
+#[cfg(target_os = "linux")]
+pub(super) fn read_linux_peer_comm(pid: u32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/comm"))
         .ok()
         .map(|s| s.trim().to_string())
@@ -144,27 +154,37 @@ pub fn resolve_peer_executable_name(pid: u32) -> Option<String> {
     // PROC_PIDPATHINFO_MAXSIZE is 4 * MAXPATHLEN = 4096 bytes on Darwin.
     const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
     unsafe extern "C" {
-        fn proc_pidpath(pid: libc::c_int, buffer: *mut libc::c_void, buffersize: u32)
-        -> libc::c_int;
+        fn proc_pidpath(
+            pid: libc::c_int,
+            buffer: *mut libc::c_void,
+            buffersize: u32,
+        ) -> libc::c_int;
+    }
+
+    let pid = i32::try_from(pid).ok()?;
+    if pid <= 0 {
+        return None;
     }
 
     let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
     // SAFETY: `buf` is valid writable memory of length `PROC_PIDPATHINFO_MAXSIZE`.
     let len = unsafe {
         proc_pidpath(
-            pid as libc::c_int,
+            pid,
             buf.as_mut_ptr() as *mut libc::c_void,
             buf.len() as u32,
         )
     };
-    if len <= 0 {
+    if len <= 0 || (len as usize) > buf.len() {
         return None;
     }
-    let raw = String::from_utf8_lossy(&buf[..len as usize]);
+    let slice = &buf[..len as usize];
+    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    let raw = String::from_utf8_lossy(&slice[..end]);
     std::path::Path::new(raw.as_ref())
         .file_name()
-        .and_then(|s| s.to_str())
-        .map(ToOwned::to_owned)
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
 }
 
 /// Daemon-private key path. Lab runtime overrides keep this out of the real

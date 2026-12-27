@@ -22,6 +22,7 @@ import argparse
 import json
 import os
 import socket
+import stat
 import sys
 import time
 
@@ -40,15 +41,46 @@ DEVICE_AVAILABILITY_MARKERS = (
 
 QUERY_TIMEOUT = 15.0
 PING_TIMEOUT = 10.0
+MAX_TOKEN_FILE_BYTES = 256
+
+
+def read_auth_token(socket_path: str) -> str | None:
+    """Read `<socket_path>.token` if present, refusing symlinks or foreign owners."""
+    token_path = socket_path + ".token"
+    try:
+        metadata = os.lstat(token_path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(metadata.st_mode):
+        raise PermissionError(f"IPC token path {token_path} is not a regular file")
+    if metadata.st_uid not in (os.getuid(), 0):
+        raise PermissionError(f"IPC token path {token_path} is owned by a foreign user")
+    if metadata.st_size > MAX_TOKEN_FILE_BYTES:
+        raise ValueError(f"IPC token path {token_path} exceeds {MAX_TOKEN_FILE_BYTES} bytes")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(token_path, flags)
+    with os.fdopen(fd, "rb") as handle:
+        raw = handle.read(MAX_TOKEN_FILE_BYTES + 1)
+    if len(raw) > MAX_TOKEN_FILE_BYTES:
+        raise ValueError(f"IPC token path {token_path} exceeds {MAX_TOKEN_FILE_BYTES} bytes")
+    token = raw.decode("utf-8").strip()
+    if not token:
+        raise ValueError(f"IPC token path {token_path} is empty")
+    return token
 
 
 def query(socket_path: str, command: dict, timeout: float = QUERY_TIMEOUT) -> dict:
     """Send one JSON command line and return the decoded JSON response."""
+    payload = dict(command)
+    if "auth_token" not in payload:
+        token = read_auth_token(socket_path)
+        if token is not None:
+            payload["auth_token"] = token
     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         client.settimeout(timeout)
         client.connect(socket_path)
-        client.sendall((json.dumps(command) + "\n").encode())
+        client.sendall((json.dumps(payload) + "\n").encode())
         data = b""
         while not data.endswith(b"\n"):
             chunk = client.recv(65536)

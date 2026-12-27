@@ -31,9 +31,9 @@ use super::plugin_artifact::{PluginArtifactPlan, plan_plugin_artifact};
 use super::response::Response;
 use super::response::serialize_response_safely;
 use super::security::{
-    KeyManager, PeerClass, classify_peer_credentials, current_uid as security_current_uid,
-    ensure_secure_socket_dir, peer_allows_command, validate_user_load_path,
-    verify_peer_credentials,
+    IpcSessionToken, KeyManager, PeerClass, classify_peer_credentials,
+    current_uid as security_current_uid, ensure_secure_socket_dir, peer_allows_command,
+    validate_user_load_path, verify_peer_credentials,
 };
 use super::systemwide_state::SystemwideState;
 use super::types::IpcLine;
@@ -1760,7 +1760,9 @@ impl SystemwideController {
             Command::ListDevices => self.handle_list_devices(),
             Command::SetDevice { device } => self.handle_set_device(&device),
             Command::ListCaptureDevices => self.handle_list_capture_devices(),
-            Command::SetCaptureDevice { device } => self.handle_set_capture_device(device.as_deref()),
+            Command::SetCaptureDevice { device } => {
+                self.handle_set_capture_device(device.as_deref())
+            }
             Command::ApplyConfiguration {
                 sample_rate,
                 buffer_frames,
@@ -2551,9 +2553,9 @@ impl SystemwideController {
                 .unwrap_or(2);
             let plan = {
                 let state = self.system_state.lock();
-                state.applied_spec().and_then(|spec| {
-                    state.prepare_from_spec(spec, fallback_input_channels).ok()
-                })
+                state
+                    .applied_spec()
+                    .and_then(|spec| state.prepare_from_spec(spec, fallback_input_channels).ok())
             };
             if let Some(plan) = plan {
                 let (sample_rate, buffer_frames) = self.processing_timing(&new_status);
@@ -5026,7 +5028,12 @@ impl SystemwideController {
         }
     }
 
-    pub(super) fn handle_client(&self, mut stream: IpcStream, peer_class: PeerClass) {
+    pub(super) fn handle_client(
+        &self,
+        mut stream: IpcStream,
+        peer_class: PeerClass,
+        session_token: &IpcSessionToken,
+    ) {
         if let Err(e) = stream.set_read_timeout(Some(std::time::Duration::from_secs(
             super::consts::IPC_CLIENT_IDLE_TIMEOUT_SECS,
         ))) {
@@ -5081,41 +5088,54 @@ impl SystemwideController {
                 Ok(IpcLine::Line(command_line)) => {
                     let mut command_telemetry = None;
                     let command_started = Instant::now();
-                    // `base_generation` is a protocol-wide concurrency token.
-                    // Serde enum variants intentionally remain backwards
-                    // compatible, so extract it before decoding the command.
-                    let base_generation = serde_json::from_str::<Value>(&command_line)
-                        .ok()
-                        .and_then(|value| {
+                    // Parse the JSON envelope once so we can verify the
+                    // per-session capability token and extract `base_generation`
+                    // strictly before decoding or dispatching any command.
+                    let parsed_value = serde_json::from_str::<Value>(&command_line).ok();
+                    let presented_token = parsed_value
+                        .as_ref()
+                        .and_then(|value| value.get("auth_token"))
+                        .and_then(serde_json::Value::as_str);
+                    let response = if !presented_token
+                        .is_some_and(|candidate| session_token.verify_token(candidate))
+                    {
+                        log::warn!(
+                            "Rejecting IPC command from peer class {:?}: missing or invalid capability token",
+                            peer_class
+                        );
+                        Response::err("Unauthorized: missing or invalid IPC capability token")
+                    } else {
+                        let base_generation = parsed_value.as_ref().and_then(|value| {
                             value
                                 .get("base_generation")
                                 .and_then(serde_json::Value::as_u64)
                         });
-                    let response = match serde_json::from_str::<Command>(&command_line) {
-                        Ok(cmd) => {
-                            let command_name = cmd.name();
-                            // Defense-in-depth: gate which commands the
-                            // peer's UID class may invoke. The macOS HAL
-                            // (UID 202) is authenticated but should only
-                            // be allowed to query status -- NOT issue
-                            // arbitrary plugin loads, shutdowns, etc.
-                            let response = if !peer_allows_command(peer_class, cmd.name()) {
-                                log::warn!(
-                                    "Rejecting command '{}' from peer class {:?}: not allowed",
-                                    cmd.name(),
-                                    peer_class
-                                );
-                                Response::err(format!(
-                                    "Command '{}' not permitted for this peer",
-                                    cmd.name()
-                                ))
-                            } else {
-                                self.handle_command_at_generation(cmd, base_generation)
-                            };
-                            command_telemetry = Some(command_name);
-                            response
+                        match serde_json::from_str::<Command>(&command_line) {
+                            Ok(cmd) => {
+                                let command_name = cmd.name();
+                                // Defense-in-depth: gate which commands the
+                                // peer's UID class may invoke. The macOS HAL
+                                // (UID 202) is authenticated but should only
+                                // be allowed to query status -- NOT issue
+                                // arbitrary plugin loads, shutdowns, etc.
+                                let response = if !peer_allows_command(peer_class, cmd.name()) {
+                                    log::warn!(
+                                        "Rejecting command '{}' from peer class {:?}: not allowed",
+                                        cmd.name(),
+                                        peer_class
+                                    );
+                                    Response::err(format!(
+                                        "Command '{}' not permitted for this peer",
+                                        cmd.name()
+                                    ))
+                                } else {
+                                    self.handle_command_at_generation(cmd, base_generation)
+                                };
+                                command_telemetry = Some(command_name);
+                                response
+                            }
+                            Err(e) => Response::err(format!("Invalid command: {}", e)),
                         }
-                        Err(e) => Response::err(format!("Invalid command: {}", e)),
                     };
 
                     // Hot-path IPC writer: serialization can fail if a
@@ -5160,6 +5180,18 @@ impl SystemwideController {
 
         // Start driver config watcher thread
         let config_watcher = self.spawn_driver_config_watcher();
+
+        // Publish a fresh 256-bit per-session capability token BEFORE binding
+        // the control listener so clients never observe a socket without its
+        // matching owner-only `.token` file.
+        let session_token = Arc::new(IpcSessionToken::create_for_socket(&socket_path).map_err(
+            |error| {
+                format!(
+                    "failed to create IPC capability token for {}: {error}",
+                    socket_path.display()
+                )
+            },
+        )?);
 
         // Bind the IPC transport. On Unix this is an `AF_UNIX` socket with
         // a TOCTOU-safe stale-socket discipline (try `bind()` first, only
@@ -5243,8 +5275,7 @@ impl SystemwideController {
 
                     let peer_class = match verify_peer_credentials(&stream) {
                         Ok(creds) => {
-                            let class =
-                                classify_peer_credentials(&creds, security_current_uid());
+                            let class = classify_peer_credentials(&creds, security_current_uid());
                             if class == PeerClass::UntrustedWorker {
                                 log::warn!(
                                     "Rejected untrusted worker connection (UID {}, PID {:?}, exe {:?})",
@@ -5286,10 +5317,11 @@ impl SystemwideController {
                             }
                         };
                     let daemon = self.clone();
+                    let client_token = Arc::clone(&session_token);
 
                     let thread = std::thread::spawn(move || {
                         let _client_slot = client_slot;
-                        daemon.handle_client(stream, peer_class);
+                        daemon.handle_client(stream, peer_class, &client_token);
                     });
                     client_threads.push((thread, shutdown_stream));
                 }
@@ -5328,6 +5360,8 @@ impl SystemwideController {
         }
         #[cfg(windows)]
         cleanup_windows_rendezvous(&socket_path);
+        // Zeroize token bytes and remove `<socket_path>.token` on clean shutdown.
+        drop(session_token);
 
         let _ = config_watcher.join();
 

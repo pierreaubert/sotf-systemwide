@@ -3,6 +3,8 @@ use super::get::encryption_impl;
 use super::get::get_current_uid;
 use super::get::get_hal_key_path;
 use super::get::get_secure_socket_path;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::get::resolve_peer_executable_name;
 #[cfg(unix)]
 use super::misc::ensure_secure_socket_dir;
 use super::misc::{
@@ -12,11 +14,9 @@ use super::misc::{
 use super::peer_class::{
     classify_peer, classify_peer_credentials, is_external_plugin_worker_name, peer_allows_command,
 };
-use super::types::{PeerClass, PeerCredentials};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use super::get::resolve_peer_executable_name;
 #[cfg(not(all(target_os = "macos", feature = "hal")))]
 use super::types::encryption_impl;
+use super::types::{PeerClass, PeerCredentials};
 pub use encryption_impl::KeyManager;
 use serial_test::serial;
 use std::ffi::OsString;
@@ -486,10 +486,17 @@ fn test_external_plugin_worker_name_matching() {
     for worker in [
         "sotf-external-plugin-worker",
         "sotf-external-plugin-worker.exe",
+        "sotf-external-plugin-worker.exe (deleted)",
         "SOTF-EXTERNAL-PLUGIN-WORKER",
         "sotf-external-plugin-worker (deleted)",
+        "sotf-external-plugin-worker-v2",
         "sotf-external-p",
+        "sotf-external-p1",
         " sotf-external-p \n",
+        "sotf-macos-sandbox-helper",
+        "sotf-windows-sandbox-launcher",
+        "sotf-windows-sandbox-launcher.exe",
+        "sotf-windows-sandbox-launcher.exe (deleted)",
     ] {
         assert!(
             is_external_plugin_worker_name(worker),
@@ -533,15 +540,28 @@ fn test_classify_peer_credentials_isolates_same_uid_and_root_workers() {
         PeerClass::UntrustedWorker
     );
 
-    let trusted_ctl = PeerCredentials {
+    let helper_worker = PeerCredentials {
         uid: 1000,
-        pid: Some(4244),
-        executable_name: Some("sotf-ctl".to_string()),
+        pid: Some(4245),
+        executable_name: Some("sotf-macos-sandbox-helper".to_string()),
     };
     assert_eq!(
-        classify_peer_credentials(&trusted_ctl, 1000),
-        PeerClass::Owner
+        classify_peer_credentials(&helper_worker, 1000),
+        PeerClass::UntrustedWorker
     );
+
+    for name in ["sotf-ctl", "sotf-tray", "ConfigBar"] {
+        let trusted = PeerCredentials {
+            uid: 1000,
+            pid: Some(4244),
+            executable_name: Some(name.to_string()),
+        };
+        assert_eq!(
+            classify_peer_credentials(&trusted, 1000),
+            PeerClass::Owner,
+            "trusted client '{name}' should classify as Owner"
+        );
+    }
 }
 
 #[test]
@@ -756,7 +776,9 @@ fn test_key_manager_force_rotate_changes_fingerprint() {
 }
 
 /// Defense-in-depth: any UID that is not the daemon owner, root, or the
-/// macOS coreaudiod user must fall into the most restricted class.
+/// macOS coreaudiod user falls into the restricted read-only `CoreAudioD`
+/// class (connection verification rejects foreign UIDs before classification;
+/// `UntrustedWorker` is the deny-all class for external plugin workers).
 #[test]
 fn test_classify_peer_unknown_uid_is_restricted() {
     assert_eq!(classify_peer(9999, 1000), PeerClass::CoreAudioD);
@@ -814,4 +836,94 @@ fn test_zero_session_key_is_rejected() {
         Err(error) => error,
     };
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn test_live_unix_socket_peer_credentials_and_verify() {
+    use std::os::unix::io::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let dir = tempfile::tempdir().expect("temp socket dir");
+    let sock_path = dir.path().join("peer-verify.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind unix socket");
+    let client = UnixStream::connect(&sock_path).expect("connect unix socket");
+    let (server, _) = listener.accept().expect("accept unix socket");
+
+    let (uid, pid) =
+        super::get::get_peer_uid_and_pid(server.as_raw_fd()).expect("extract peer uid and pid");
+    assert_eq!(uid, get_current_uid());
+    assert_eq!(pid, Some(std::process::id()));
+
+    let creds = super::verify::verify_peer_credentials(&server)
+        .expect("current test runner should pass live unix peer verification");
+    assert_eq!(creds.uid, get_current_uid());
+    assert_eq!(creds.pid, Some(std::process::id()));
+    assert!(
+        creds.executable_name.as_deref().is_some_and(|n| !n.is_empty()),
+        "verified credentials must include resolved executable name"
+    );
+    drop(client);
+}
+
+#[test]
+fn test_ipc_session_token_lifecycle_verify_and_redacted_debug() {
+    let dir = tempfile::tempdir().expect("temp token dir");
+    let sock_path = dir.path().join("sotf-daemon.sock");
+    let expected_token_path = dir.path().join("sotf-daemon.sock.token");
+    assert_eq!(
+        super::token::ipc_token_path_for_socket(&sock_path),
+        expected_token_path
+    );
+
+    let token = super::token::IpcSessionToken::create_for_socket(&sock_path)
+        .expect("create session token");
+    assert!(expected_token_path.exists());
+
+    let raw = std::fs::read_to_string(&expected_token_path).expect("read token file");
+    let trimmed = raw.trim();
+    assert_eq!(trimmed.len(), super::token::IPC_TOKEN_HEX_LEN);
+    assert!(trimmed.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+
+    #[cfg(unix)]
+    {
+        let mode = std::fs::symlink_metadata(&expected_token_path)
+            .expect("token metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "token file must be owner-only 0600");
+    }
+
+    assert!(token.verify_token(trimmed));
+    assert!(!token.verify_token(""));
+    assert!(!token.verify_token(&"0".repeat(64)));
+    assert!(!token.verify_token(&trimmed[..63]));
+
+    let debug_text = format!("{token:?}");
+    assert!(debug_text.contains("[REDACTED]"));
+    assert!(!debug_text.contains(trimmed));
+    assert!(!debug_text.contains(&trimmed[..8]));
+
+    drop(token);
+    assert!(
+        !expected_token_path.exists(),
+        "IpcSessionToken::drop must remove the token file"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_ipc_session_token_refuses_preexisting_symlink() {
+    let dir = tempfile::tempdir().expect("temp token dir");
+    let sock_path = dir.path().join("daemon.sock");
+    let token_path = super::token::ipc_token_path_for_socket(&sock_path);
+    let target = dir.path().join("target-file");
+    std::fs::write(&target, b"untouched").expect("write target");
+    std::os::unix::fs::symlink(&target, &token_path).expect("plant symlink");
+
+    let err = super::token::IpcSessionToken::create_for_socket(&sock_path)
+        .expect_err("token creation must refuse symlinked destination");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read(&target).expect("read target"), b"untouched");
 }

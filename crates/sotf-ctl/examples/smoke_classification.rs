@@ -4,8 +4,8 @@
 //! from in-memory JSON only. No daemon connection is made.
 
 use serde_json::json;
-use std::collections::HashSet;
 use sotf_ctl::smoke::{SmokeClass, classify};
+use std::collections::HashSet;
 
 fn main() {
     let healthy = json!({

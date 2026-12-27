@@ -399,7 +399,10 @@ fn parse_config(rest: &[String]) -> Result<CliAction, String> {
     }
 
     let mut obj = Map::new();
-    obj.insert("command".into(), Value::String("apply_configuration".into()));
+    obj.insert(
+        "command".into(),
+        Value::String("apply_configuration".into()),
+    );
     let mut idx = 0;
     while idx < rest.len() {
         match rest[idx].as_str() {
@@ -720,8 +723,8 @@ fn parse_load_plugins(rest: &[String]) -> Result<CliAction, String> {
     };
     let raw = std::fs::read_to_string(path)
         .map_err(|err| format!("failed to read plugin file '{path}': {err}"))?;
-    let parsed: Value = serde_json::from_str(&raw)
-        .map_err(|err| format!("invalid JSON in '{path}': {err}"))?;
+    let parsed: Value =
+        serde_json::from_str(&raw).map_err(|err| format!("invalid JSON in '{path}': {err}"))?;
     let plugins = match parsed {
         Value::Array(_) => parsed,
         Value::Object(ref map) if map.get("plugins").is_some_and(Value::is_array) => {

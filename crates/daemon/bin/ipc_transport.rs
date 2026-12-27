@@ -290,7 +290,8 @@ mod windows_pipe {
         if first_instance {
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
-        let pipe_mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        let pipe_mode =
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
         let sa = acl.security_attributes();
         // SAFETY: `wide_name` is NUL-terminated and `sa` borrows `acl` for this synchronous call.
         let handle = unsafe {
@@ -405,7 +406,8 @@ mod windows_pipe {
         ) -> io::Result<usize> {
             let handle = self.handle.as_raw_handle();
             // SAFETY: event handle is valid for the duration of the wait.
-            let wait = unsafe { WaitForSingleObject(event.as_raw_handle(), duration_to_ms(timeout)) };
+            let wait =
+                unsafe { WaitForSingleObject(event.as_raw_handle(), duration_to_ms(timeout)) };
             if wait == WAIT_TIMEOUT {
                 // SAFETY: cancel this specific overlapped op and wait for completion
                 // before returning so the kernel never touches stack memory after return.
@@ -504,10 +506,7 @@ mod windows_pipe {
                 return Ok(0);
             }
             if self.closed.load(Ordering::Acquire) {
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "IPC pipe closed",
-                ));
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "IPC pipe closed"));
             }
             let timeout = *self
                 .write_timeout
@@ -656,10 +655,7 @@ mod windows_pipe {
                 return Ok(true);
             }
             let wait = unsafe {
-                WaitForSingleObject(
-                    pending.event.as_raw_handle(),
-                    duration_to_ms(Some(timeout)),
-                )
+                WaitForSingleObject(pending.event.as_raw_handle(), duration_to_ms(Some(timeout)))
             };
             if wait == WAIT_OBJECT_0 {
                 Ok(true)
@@ -932,6 +928,34 @@ mod windows_pipe {
         }
     }
 
+    /// Atomically write an owner-only `PrivateAcl`-protected IPC capability token file.
+    pub fn write_private_windows_token_file(destination: &Path, bytes: &[u8]) -> io::Result<()> {
+        static NEXT_TOKEN_TMP: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "IPC capability token requires a parent directory",
+                )
+            })?;
+        let file_name = destination.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "IPC capability token requires a file name",
+            )
+        })?;
+        let temporary = parent.join(format!(
+            ".{}.tmp-{}-{}",
+            file_name.to_string_lossy(),
+            std::process::id(),
+            NEXT_TOKEN_TMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        write_private_rendezvous_at(destination, &temporary, bytes)
+    }
+
     /// Verify that a connected Windows Named Pipe handle belongs to the current user SID.
     pub fn verify_windows_pipe_peer(stream: &WindowsPipeStream) -> io::Result<()> {
         windows_acl::PrivateAcl::new()?.check_owner_handle(stream.raw_handle())
@@ -957,12 +981,11 @@ mod windows_pipe {
 #[cfg(windows)]
 pub use windows_pipe::{
     bind_windows_listener, cleanup_windows_rendezvous, verify_windows_pipe_peer,
+    write_private_windows_token_file,
 };
 
 #[cfg(all(windows, test))]
-pub use windows_pipe::{
-    connect_pipe as connect_windows_pipe, connect_windows, test_pipe_pair,
-};
+pub use windows_pipe::{connect_pipe as connect_windows_pipe, connect_windows, test_pipe_pair};
 
 #[cfg(test)]
 mod tests {
@@ -1028,12 +1051,9 @@ mod tests {
         assert_ne!(lab_a, default_pipe);
         assert!(lab_a.starts_with(WINDOWS_PIPE_PREFIX));
 
-        let literal = derive_windows_pipe_name(
-            Path::new(r"\\.\pipe\sotf-custom_pipe-1"),
-            sid,
-            false,
-        )
-        .expect("literal pipe");
+        let literal =
+            derive_windows_pipe_name(Path::new(r"\\.\pipe\sotf-custom_pipe-1"), sid, false)
+                .expect("literal pipe");
         assert_eq!(literal, r"\\.\pipe\sotf-custom_pipe-1");
         assert!(is_windows_pipe_path(Path::new(&literal)));
         assert!(!is_windows_pipe_path(Path::new(r"C:\temp\daemon.sock")));

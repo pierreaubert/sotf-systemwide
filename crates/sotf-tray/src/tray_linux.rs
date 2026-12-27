@@ -181,7 +181,10 @@ impl ksni::Tray for SotfLinuxTray {
             })
             .collect();
             items.push(MenuItem::SubMenu(SubMenu {
-                label: format!("Volume ({}%)", (self.overview.volume * 100.0).round() as u32),
+                label: format!(
+                    "Volume ({}%)",
+                    (self.overview.volume * 100.0).round() as u32
+                ),
                 submenu: vol_items,
                 ..Default::default()
             }));

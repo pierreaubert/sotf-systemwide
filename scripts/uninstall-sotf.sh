@@ -260,15 +260,23 @@ if [ -n "${TMPDIR:-}" ] && [ -S "${TMPDIR%/}/sotf-daemon.sock" ]; then
     rm -f "${TMPDIR%/}/sotf-daemon.sock"
     log_success "Removed ${TMPDIR%/}/sotf-daemon.sock"
 fi
+if [ -n "${TMPDIR:-}" ] && [ -f "${TMPDIR%/}/sotf-daemon.sock.token" ] && [ ! -L "${TMPDIR%/}/sotf-daemon.sock.token" ]; then
+    rm -f "${TMPDIR%/}/sotf-daemon.sock.token"
+    log_success "Removed ${TMPDIR%/}/sotf-daemon.sock.token"
+fi
 if [ -f "${USER_HOME}/.config/sotf/session.key" ] && [ ! -L "${USER_HOME}/.config/sotf/session.key" ]; then
     rm -f "${USER_HOME}/.config/sotf/session.key"
     log_success "Removed daemon session key"
 fi
 
-# Remove legacy socket
+# Remove legacy socket and sidecar capability token
 if [ -S "${SOCKET_PATH}" ] && [ ! -L "${SOCKET_PATH}" ]; then
     rm -f "${SOCKET_PATH}"
     log_success "Legacy socket file removed"
+fi
+if [ -f "${SOCKET_PATH}.token" ] && [ ! -L "${SOCKET_PATH}.token" ]; then
+    rm -f "${SOCKET_PATH}.token"
+    log_success "Legacy socket token file removed"
 fi
 
 # Forget installer receipts so macOS PackageKit reflects clean removal

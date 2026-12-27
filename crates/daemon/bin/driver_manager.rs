@@ -967,7 +967,10 @@ mod tests {
         assert!(matches!(error, DriverError::NotAvailable { .. }), "{error}");
         let result = driver.request_config(DriverConfig::new(48_000, 512, 2));
         assert!(
-            matches!(result, ConfigResult::Error(DriverError::NotAvailable { .. })),
+            matches!(
+                result,
+                ConfigResult::Error(DriverError::NotAvailable { .. })
+            ),
             "{result:?}"
         );
     }

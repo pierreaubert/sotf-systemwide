@@ -767,12 +767,7 @@ fn swift_maintenance_uses_mapping_generation_handoff_for_active_clients() {
     assert!(restart_test.contains("state.startIOClient(activeClientID)"));
     assert!(restart_test.contains("state.ioClientCount == 1"));
     assert!(restart_test.contains("state.ioClientCount == 0"));
-    assert!(
-        restart_test
-            .matches("maintainSharedAudioMapping")
-            .count()
-            >= 2
-    );
+    assert!(restart_test.matches("maintainSharedAudioMapping").count() >= 2);
 }
 
 #[test]

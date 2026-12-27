@@ -305,6 +305,23 @@ class PollTests(unittest.TestCase):
             _, output = self._run_poll(daemon, confirm=3)
         self.assertGreaterEqual(output.count("[smoke"), 3)
 
+    def test_query_attaches_auth_token_from_sidecar_file(self) -> None:
+        seen = []
+
+        def capture(command):
+            seen.append(command)
+            return {"success": True, "data": {}}
+
+        with FakeDaemon(capture) as daemon:
+            token_path = daemon.socket_path + ".token"
+            token = "a" * 64
+            with open(token_path, "w", encoding="utf-8") as handle:
+                handle.write(token + "\n")
+            os.chmod(token_path, 0o600)
+            response = daemon_smoke.query(daemon.socket_path, {"command": "ping"})
+        self.assertTrue(response["success"])
+        self.assertEqual(seen[0].get("auth_token"), token)
+
 
 class UnreachableTests(unittest.TestCase):
     def test_unreachable_socket_fails(self) -> None:

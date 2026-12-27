@@ -21,6 +21,8 @@ mod peer_class;
 #[cfg(test)]
 #[path = "security/tests.rs"]
 mod tests;
+#[path = "security/token.rs"]
+mod token;
 #[path = "security/types.rs"]
 mod types;
 #[path = "security/verify.rs"]
@@ -29,6 +31,7 @@ mod verify;
 pub use get::*;
 pub use misc::*;
 pub use peer_class::*;
+pub use token::*;
 pub use types::*;
 pub use verify::*;
 

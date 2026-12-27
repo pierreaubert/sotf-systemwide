@@ -48,6 +48,14 @@ fn main() {
     };
     assert_eq!(playing.tray_tooltip(), "Playing (volume 75%)");
 
+    let paused = DaemonOverview {
+        playing: false,
+        state: PlaybackState::Paused,
+        volume: 0.5,
+        applied_output_device: Some("USB DAC".to_string()),
+    };
+    assert_eq!(paused.tray_tooltip(), "Paused: USB DAC");
+
     let stopped = DaemonOverview {
         playing: false,
         state: PlaybackState::Stopped,

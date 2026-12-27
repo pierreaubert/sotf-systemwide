@@ -6,6 +6,11 @@ release is recorded here.
 
 ## [Unreleased]
 
+- **Fail-closed daemon IPC peer isolation and per-session capability token**:
+  - Added a 256-bit cryptographically random per-session IPC capability token written atomically with owner-only permissions (`0600` on Unix, `PrivateAcl` on Windows) to `<socket_path>.token` before listener bind, verified in constant time via `"auth_token"` before command dispatch, zeroized and deleted on clean shutdown, and redacted from `Debug` output.
+  - Hardened peer credential verification to fail closed when peer PID or executable identity cannot be resolved (Linux `/proc/<pid>/exe` with deny-only `/proc/<pid>/comm`, macOS checked `proc_pidpath`, Windows `GetNamedPipeClientProcessId` plus `QueryFullProcessImageNameW`, explicit error on unsupported Unix targets) and expanded worker rejection to match the `sotf-external-p` prefix, `sotf-macos-sandbox-helper`, and `sotf-windows-sandbox-launcher`.
+  - Updated `sotf-ctl`, `sotf-tray`, Swift `ConfigBar`, `scripts/lib/daemon_smoke.py`, `scripts/bench_ipc_control.py`, and `crates/daemon/tests/ipc_line_tests.rs` to validate and present `<socket_path>.token`, and updated `scripts/uninstall-sotf.sh` to remove stale `.token` files safely.
+
 ## 0.8.0 (daemon 0.1.43)
 
 - **ConfigBar SwiftUI UX, density & visual snapshot coverage**:

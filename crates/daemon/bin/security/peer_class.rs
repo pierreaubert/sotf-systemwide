@@ -4,9 +4,12 @@ use super::types::{PeerClass, PeerCredentials};
 const EXTERNAL_PLUGIN_WORKER_BIN: &str = "sotf-external-plugin-worker";
 /// Linux `/proc/<pid>/comm` truncates task names to 15 bytes (`TASK_COMM_LEN - 1`).
 const EXTERNAL_PLUGIN_WORKER_COMM_PREFIX: &str = "sotf-external-p";
+/// Platform sandbox helper binary names that must never access daemon IPC.
+const MACOS_SANDBOX_HELPER_BIN: &str = "sotf-macos-sandbox-helper";
+const WINDOWS_SANDBOX_LAUNCHER_BIN: &str = "sotf-windows-sandbox-launcher";
 
 /// Returns `true` when an executable basename or Linux `comm` string identifies
-/// an isolated external plugin worker process.
+/// an isolated external plugin worker or platform sandbox helper process.
 pub fn is_external_plugin_worker_name(raw_name: &str) -> bool {
     let trimmed = raw_name.trim();
     let without_deleted = trimmed.strip_suffix(" (deleted)").unwrap_or(trimmed);
@@ -15,7 +18,10 @@ pub fn is_external_plugin_worker_name(raw_name: &str) -> bool {
         .or_else(|| without_deleted.strip_suffix(".EXE"))
         .unwrap_or(without_deleted)
         .to_ascii_lowercase();
-    normalized == EXTERNAL_PLUGIN_WORKER_BIN || normalized == EXTERNAL_PLUGIN_WORKER_COMM_PREFIX
+    normalized == EXTERNAL_PLUGIN_WORKER_BIN
+        || normalized.starts_with(EXTERNAL_PLUGIN_WORKER_COMM_PREFIX)
+        || normalized == MACOS_SANDBOX_HELPER_BIN
+        || normalized == WINDOWS_SANDBOX_LAUNCHER_BIN
 }
 
 /// Classify an authenticated peer UID into a permission class.

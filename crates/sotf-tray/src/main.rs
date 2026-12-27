@@ -22,9 +22,9 @@ mod window;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use parking_lot::Mutex;
 use sotf_ctl::transport::default_endpoint;
-use std::path::PathBuf;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::path::Path;
+use std::path::PathBuf;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::process::{Child, Command};
 #[cfg(any(target_os = "linux", target_os = "windows"))]

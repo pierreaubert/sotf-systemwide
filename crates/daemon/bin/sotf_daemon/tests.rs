@@ -1460,11 +1460,25 @@ mod ipc_safety_tests {
     }
 
     fn send_owner_ipc_command(daemon: &AudioDaemon, raw: &str) -> serde_json::Value {
+        const TEST_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
         let (mut client, server) = ipc_test_pair();
         let daemon = daemon.clone();
-        let handle = std::thread::spawn(move || daemon.handle_client(server, PeerClass::Owner));
+        let session_token = crate::security::IpcSessionToken::from_hex_for_test(TEST_TOKEN);
+        let handle = std::thread::spawn(move || {
+            daemon.handle_client(server, PeerClass::Owner, &session_token)
+        });
 
-        writeln!(client, "{}", raw).expect("write request");
+        let payload = match serde_json::from_str::<serde_json::Value>(raw) {
+            Ok(mut value) => {
+                if let Some(obj) = value.as_object_mut() {
+                    obj.entry("auth_token".to_string())
+                        .or_insert_with(|| serde_json::Value::String(TEST_TOKEN.to_string()));
+                }
+                serde_json::to_string(&value).unwrap_or_else(|_| raw.to_string())
+            }
+            Err(_) => raw.to_string(),
+        };
+        writeln!(client, "{}", payload).expect("write request");
         let mut reader = BufReader::new(client.try_clone().expect("clone client"));
         let mut line = String::new();
         reader.read_line(&mut line).expect("read response");

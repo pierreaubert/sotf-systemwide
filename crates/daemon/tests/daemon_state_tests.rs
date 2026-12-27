@@ -536,7 +536,8 @@ fn configbar_menu_bar_icon_uses_playing_recording_and_idle_pill_convention() {
         "the menu-bar pill should be green for playback, orange for recording, and transparent while idle"
     );
     assert!(
-        configbar.contains("setRecordingDotVisible(currentState == .recording && !fault && !attention")
+        configbar
+            .contains("setRecordingDotVisible(currentState == .recording && !fault && !attention")
             && configbar.contains("dot.backgroundColor = NSColor.systemOrange.cgColor"),
         "recording should add an orange dot on top of the streaming status icon"
     );

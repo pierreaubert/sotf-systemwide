@@ -21,9 +21,18 @@ fn main() {
         timespec_to_ns(i64::MAX, 1),
         Some(i128::from(i64::MAX) * 1_000_000_000 + 1)
     );
-    println!("timespec 1.5s -> {} ns", timespec_to_ns(1, 500_000_000).unwrap());
+    println!(
+        "timespec 1.5s -> {} ns",
+        timespec_to_ns(1, 500_000_000).unwrap()
+    );
 
     assert_eq!(filetime_to_ns(10_000_000), 1_000_000_000);
-    assert_eq!(filetime_to_ns(u64::MAX), i128::from(u64::MAX).saturating_mul(100));
-    println!("FILETIME 10,000,000 ticks -> {} ns", filetime_to_ns(10_000_000));
+    assert_eq!(
+        filetime_to_ns(u64::MAX),
+        i128::from(u64::MAX).saturating_mul(100)
+    );
+    println!(
+        "FILETIME 10,000,000 ticks -> {} ns",
+        filetime_to_ns(10_000_000)
+    );
 }

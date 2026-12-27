@@ -386,11 +386,7 @@ impl ConfigWindow {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(if is_active {
-                                    ACCENT_GREEN
-                                } else {
-                                    TEXT_MUTED
-                                }))
+                                .text_color(rgb(if is_active { ACCENT_GREEN } else { TEXT_MUTED }))
                                 .child(SharedString::from(if is_active {
                                     format!("Active • {meta}")
                                 } else {

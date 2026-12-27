@@ -17,7 +17,9 @@ fn main() {
                 for mode in MODES {
                     count += 1;
                     if count <= 4 || count > 288 - 2 {
-                        println!("case {count}: {sample_type}, {channels}ch, {frames} frames, {mode}");
+                        println!(
+                            "case {count}: {sample_type}, {channels}ch, {frames} frames, {mode}"
+                        );
                     }
                 }
             }

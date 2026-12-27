@@ -21,7 +21,7 @@ pub const ICON_SIZE: u32 = 32;
 pub fn render_rgba(tone: TrayStatusTone) -> Vec<u8> {
     let mut buf = vec![0_u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
     let (accent_r, accent_g, accent_b) = match tone {
-        TrayStatusTone::Active => (52_u8, 211_u8, 153_u8),  // emerald
+        TrayStatusTone::Active => (52_u8, 211_u8, 153_u8), // emerald
         TrayStatusTone::Warning => (251_u8, 191_u8, 36_u8), // amber
         TrayStatusTone::Offline => (148_u8, 163_u8, 184_u8), // slate
     };

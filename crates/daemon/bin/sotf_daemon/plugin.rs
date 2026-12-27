@@ -120,9 +120,7 @@ fn load_sandbox_grants_from_path(
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(
-            windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
-        );
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
 
     let file = match options.open(grants_path) {
@@ -139,10 +137,7 @@ fn load_sandbox_grants_from_path(
         .metadata()
         .map_err(|error| format!("cannot inspect {}: {error}", grants_path.display()))?;
     if !metadata.is_file() {
-        return Err(format!(
-            "{} is not a regular file",
-            grants_path.display()
-        ));
+        return Err(format!("{} is not a regular file", grants_path.display()));
     }
     #[cfg(unix)]
     {
@@ -156,8 +151,12 @@ fn load_sandbox_grants_from_path(
     }
     #[cfg(windows)]
     {
-        crate::ipc_transport::verify_windows_owned_regular_file(grants_path)
-            .map_err(|error| format!("{} failed Windows owner check: {error}", grants_path.display()))?;
+        crate::ipc_transport::verify_windows_owned_regular_file(grants_path).map_err(|error| {
+            format!(
+                "{} failed Windows owner check: {error}",
+                grants_path.display()
+            )
+        })?;
     }
     if metadata.len() > MAX_SANDBOX_GRANTS_BYTES {
         return Err(format!(

@@ -1,0 +1,22 @@
+{
+  "sotf-callback-metrics": {
+    "expect_used": 2,
+    "indexing_slicing": 26,
+    "panic": 2,
+    "unwrap_used": 9
+  },
+  "sotf-ctl": {
+    "expect_used": 1,
+    "indexing_slicing": 28
+  },
+  "sotf-daemon": {
+    "expect_used": 7,
+    "indexing_slicing": 114,
+    "panic": 10,
+    "unwrap_used": 8
+  },
+  "sotf-tray": {
+    "indexing_slicing": 8,
+    "unwrap_used": 1
+  }
+}

@@ -105,10 +105,7 @@ pub fn classify(status: &Value, device_names: Option<&HashSet<String>>) -> (Smok
             format!("no applied output yet (state='{state}')"),
         );
     };
-    let error = recovery
-        .get("error")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let error = recovery.get("error").and_then(Value::as_str).unwrap_or("");
     let desired = status_str(status, &["active_route", "desired_output_device"])
         .or_else(|| status_str(status, &["selected_device"]));
     if is_device_availability_error(Some(error))
@@ -143,7 +140,12 @@ fn list_device_names(endpoint: &Path) -> Option<HashSet<String>> {
     let devices = response.get("data")?.get("devices")?.as_array()?;
     let names = devices
         .iter()
-        .filter_map(|device| device.get("name").and_then(Value::as_str).map(str::to_owned))
+        .filter_map(|device| {
+            device
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .collect();
     Some(names)
 }
@@ -151,7 +153,11 @@ fn list_device_names(endpoint: &Path) -> Option<HashSet<String>> {
 fn wait_for_ping(endpoint: &Path, attempts: u32) -> Result<(), String> {
     let mut last_error = String::new();
     for _ in 0..attempts {
-        match send_command(endpoint, &serde_json::json!({"command": "ping"}), PING_TIMEOUT) {
+        match send_command(
+            endpoint,
+            &serde_json::json!({"command": "ping"}),
+            PING_TIMEOUT,
+        ) {
             Ok(_) => return Ok(()),
             Err(error) => {
                 last_error = error.to_string();
@@ -196,13 +202,17 @@ pub fn run_smoke_poll(
                 last_status = response.get("data").cloned().unwrap_or(Value::Null);
             }
             Ok(response) => {
-                println!("[smoke {elapsed:4}s/{total}s] status query failed ({response}); retrying...");
+                println!(
+                    "[smoke {elapsed:4}s/{total}s] status query failed ({response}); retrying..."
+                );
                 consecutive = 0;
                 std::thread::sleep(interval);
                 continue;
             }
             Err(error) => {
-                println!("[smoke {elapsed:4}s/{total}s] status query failed ({error}); retrying...");
+                println!(
+                    "[smoke {elapsed:4}s/{total}s] status query failed ({error}); retrying..."
+                );
                 if !endpoint_exists(endpoint) {
                     println!(
                         "SMOKE FAIL: daemon socket disappeared; the daemon process likely crashed. See the daemon log for details."

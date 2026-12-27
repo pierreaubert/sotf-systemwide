@@ -15,6 +15,8 @@ use std::time::Duration;
 /// Maximum JSON response line accepted from the daemon (matches ConfigBar's
 /// plugin-catalog ceiling).
 pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// Maximum byte length permitted for `<endpoint>.token`.
+pub const MAX_TOKEN_FILE_BYTES: usize = 256;
 /// Default read/write timeout for ordinary commands.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Extended timeout for pipeline/device mutations (matches ConfigBar).
@@ -231,6 +233,104 @@ fn verify_unix_peer_uid(stream: &std::os::unix::net::UnixStream) -> io::Result<(
     Ok(())
 }
 
+/// Derive the capability token file path beside `endpoint` by appending `.token`.
+pub fn ipc_token_path_for_endpoint(endpoint: &Path) -> PathBuf {
+    let mut path = endpoint.as_os_str().to_os_string();
+    path.push(".token");
+    PathBuf::from(path)
+}
+
+/// Read and validate the per-session IPC capability token beside `endpoint`.
+///
+/// Refuses symlinks/reparse points, non-regular files, foreign owners, and
+/// files exceeding [`MAX_TOKEN_FILE_BYTES`] bytes.
+pub fn read_ipc_token(endpoint: &Path) -> io::Result<String> {
+    let token_path = ipc_token_path_for_endpoint(endpoint);
+    #[cfg(unix)]
+    {
+        use std::fs::OpenOptions;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        let meta_before = std::fs::symlink_metadata(&token_path)?;
+        if meta_before.file_type().is_symlink() || !meta_before.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing symlinked or non-regular IPC token file {}",
+                    token_path.display()
+                ),
+            ));
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(&token_path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("IPC token {} is not a regular file", token_path.display()),
+            ));
+        }
+        // SAFETY: getuid() is always safe to call.
+        let my_uid = unsafe { libc::getuid() };
+        if meta.uid() != my_uid && meta.uid() != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "refusing IPC token {} owned by foreign UID {} (expected {} or 0)",
+                    token_path.display(),
+                    meta.uid(),
+                    my_uid
+                ),
+            ));
+        }
+        read_bounded_token(file)
+    }
+    #[cfg(windows)]
+    {
+        windows_client::read_token_file(&token_path)
+    }
+}
+
+fn read_bounded_token<R: Read>(reader: R) -> io::Result<String> {
+    let mut raw = Vec::new();
+    reader
+        .take(MAX_TOKEN_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut raw)?;
+    if raw.len() > MAX_TOKEN_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("IPC token file exceeded {MAX_TOKEN_FILE_BYTES} byte limit"),
+        ));
+    }
+    let text = String::from_utf8(raw)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "IPC token file is not UTF-8"))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "IPC token file is empty",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn inject_auth_token_into_json_line(json_line: &str, token: &str) -> io::Result<String> {
+    match serde_json::from_str::<Value>(json_line) {
+        Ok(mut value) => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.entry("auth_token".to_string())
+                    .or_insert_with(|| Value::String(token.to_string()));
+                return serde_json::to_string(&value)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error));
+            }
+            Ok(json_line.to_string())
+        }
+        Err(_) => Ok(json_line.to_string()),
+    }
+}
+
 /// Send one raw JSON command line to `endpoint` and decode the JSON reply.
 pub fn send_raw_line(endpoint: &Path, json_line: &str, timeout: Duration) -> io::Result<Value> {
     let trimmed = json_line.trim();
@@ -245,11 +345,13 @@ pub fn send_raw_line(endpoint: &Path, json_line: &str, timeout: Duration) -> io:
     {
         use std::os::unix::net::UnixStream;
         verify_unix_socket_path(endpoint)?;
+        let token = read_ipc_token(endpoint)?;
+        let payload = inject_auth_token_into_json_line(trimmed, &token)?;
         let mut stream = UnixStream::connect(endpoint)?;
         verify_unix_peer_uid(&stream)?;
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
-        stream.write_all(trimmed.as_bytes())?;
+        stream.write_all(payload.as_bytes())?;
         stream.write_all(b"\n")?;
         stream.flush()?;
         let mut reader = BufReader::new(stream);
@@ -260,7 +362,9 @@ pub fn send_raw_line(endpoint: &Path, json_line: &str, timeout: Duration) -> io:
 
     #[cfg(windows)]
     {
-        windows_client::send_line(endpoint, trimmed, timeout)
+        let token = read_ipc_token(endpoint)?;
+        let payload = inject_auth_token_into_json_line(trimmed, &token)?;
+        windows_client::send_line(endpoint, &payload, timeout)
     }
 }
 
@@ -676,6 +780,17 @@ mod windows_client {
         Ok(transferred as usize)
     }
 
+    pub(super) fn read_token_file(token_path: &Path) -> io::Result<String> {
+        let (_sid, token_storage) = current_sid_and_token_user()?;
+        let file = OpenOptions::new()
+            .read(true)
+            .access_mode(GENERIC_READ | READ_CONTROL)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(token_path)?;
+        verify_private_rendezvous_file(&file, &token_storage)?;
+        read_bounded_token(file)
+    }
+
     pub(super) fn send_line(
         endpoint: &Path,
         json_line: &str,
@@ -1001,7 +1116,12 @@ mod tests {
             send_raw_line(&regular, r#"{"command":"status"}"#, Duration::from_secs(1)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 
-        // Direct owned socket succeeds with peer UID verification.
+        // Direct owned socket succeeds with peer UID verification and capability token.
+        std::fs::write(
+            ipc_token_path_for_endpoint(&real_sock),
+            format!("{}\n", "a".repeat(64)),
+        )
+        .unwrap();
         let reply = send_raw_line(
             &real_sock,
             r#"{"command":"status"}"#,
@@ -1012,6 +1132,96 @@ mod tests {
         assert!(received.load(Ordering::SeqCst));
 
         let _ = server.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn token_path_appends_dot_token_to_endpoint() {
+        assert_eq!(
+            ipc_token_path_for_endpoint(Path::new("/tmp/sotf-501/daemon.sock")),
+            PathBuf::from("/tmp/sotf-501/daemon.sock.token")
+        );
+        assert_eq!(
+            ipc_token_path_for_endpoint(Path::new("/run/user/1000/sotf-daemon.sock")),
+            PathBuf::from("/run/user/1000/sotf-daemon.sock.token")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_ipc_token_validates_regular_owner_bounded_file_and_rejects_symlink() {
+        let dir = std::env::temp_dir().join(format!(
+            "sotf-ctl-tok-test-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let endpoint = dir.join("daemon.sock");
+        let token_path = ipc_token_path_for_endpoint(&endpoint);
+
+        // Missing token fails closed.
+        assert!(read_ipc_token(&endpoint).is_err());
+
+        // Symlinked token file must be refused.
+        let real_target = dir.join("real.token");
+        let valid = "c".repeat(64);
+        std::fs::write(&real_target, format!("{valid}\n")).unwrap();
+        std::os::unix::fs::symlink(&real_target, &token_path).unwrap();
+        assert_eq!(
+            read_ipc_token(&endpoint).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        std::fs::remove_file(&token_path).unwrap();
+
+        // Oversized token file must be rejected.
+        std::fs::write(&token_path, "d".repeat(300)).unwrap();
+        assert_eq!(
+            read_ipc_token(&endpoint).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        // Valid regular owned token file succeeds.
+        std::fs::write(&token_path, format!("{valid}\n")).unwrap();
+        assert_eq!(read_ipc_token(&endpoint).unwrap(), valid);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn send_raw_line_injects_auth_token_into_json_object() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::{Arc, Mutex};
+
+        let dir = std::env::temp_dir().join(format!(
+            "sotf-ctl-tok-inject-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("daemon.sock");
+        let token = "e".repeat(64);
+        std::fs::write(ipc_token_path_for_endpoint(&sock), format!("{token}\n")).unwrap();
+
+        let listener = UnixListener::bind(&sock).unwrap();
+        let captured = Arc::new(Mutex::new(String::new()));
+        let captured_clone = Arc::clone(&captured);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            reader.read_line(&mut line).unwrap();
+            *captured_clone.lock().unwrap() = line;
+            let _ = stream.write_all(b"{\"success\":true}\n");
+        });
+
+        let reply = send_raw_line(&sock, r#"{"command":"ping"}"#, Duration::from_secs(1)).unwrap();
+        assert_eq!(reply["success"], serde_json::json!(true));
+        server.join().unwrap();
+
+        let sent: Value = serde_json::from_str(&captured.lock().unwrap()).unwrap();
+        assert_eq!(sent["auth_token"], serde_json::json!(token));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

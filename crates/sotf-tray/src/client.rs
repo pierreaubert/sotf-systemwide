@@ -62,7 +62,10 @@ impl DaemonOverview {
         self.state.eq_ignore_ascii_case("playing")
     }
 
-    #[cfg_attr(not(any(target_os = "linux", target_os = "windows", test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "windows", test)),
+        allow(dead_code)
+    )]
     pub fn tray_tooltip(&self) -> String {
         if !self.connected {
             return "SotF Systemwide — Daemon Offline".to_string();

@@ -99,7 +99,10 @@ pub(super) fn non_empty_path(value: Option<OsString>) -> Option<PathBuf> {
 
 #[cfg_attr(all(not(unix), not(test)), allow(dead_code))]
 fn is_shared_tmp_dir(path: &Path) -> bool {
-    matches!(path.to_str(), Some("/tmp" | "/tmp/" | "/private/tmp" | "/private/tmp/"))
+    matches!(
+        path.to_str(),
+        Some("/tmp" | "/tmp/" | "/private/tmp" | "/private/tmp/")
+    )
 }
 
 #[cfg_attr(all(not(unix), not(test)), allow(dead_code))]

@@ -24,6 +24,39 @@ static DAEMON_PROCESS_LOCK: Mutex<()> = Mutex::new(());
 #[allow(dead_code)] // The integration fixture uses only the client-side API.
 mod ipc_transport;
 
+fn token_path_for_socket(socket_path: &Path) -> PathBuf {
+    let mut os = socket_path.as_os_str().to_os_string();
+    os.push(".token");
+    PathBuf::from(os)
+}
+
+fn read_session_token(socket_path: &Path) -> String {
+    let token_path = token_path_for_socket(socket_path);
+    let meta = std::fs::symlink_metadata(&token_path).expect("stat daemon token file");
+    assert!(
+        !meta.file_type().is_symlink() && meta.is_file(),
+        "daemon token file must be a regular non-symlink file"
+    );
+    let token = std::fs::read_to_string(&token_path).expect("read daemon token file");
+    let trimmed = token.trim();
+    assert_eq!(trimmed.len(), 64, "daemon token must be 64 hex chars");
+    trimmed.to_string()
+}
+
+fn attach_auth_token(socket_path: &Path, command_json: &str) -> String {
+    let token = read_session_token(socket_path);
+    match serde_json::from_str::<serde_json::Value>(command_json) {
+        Ok(mut value) => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.entry("auth_token".to_string())
+                    .or_insert(serde_json::Value::String(token));
+            }
+            serde_json::to_string(&value).unwrap_or_else(|_| command_json.to_string())
+        }
+        Err(_) => command_json.to_string(),
+    }
+}
+
 /// Connect to the fixture daemon's IPC endpoint: dial the Unix socket at
 /// `socket_path` on Unix; on Windows read the loopback port back from the
 /// port file at `socket_path` and dial `127.0.0.1:port` with a timeout.
@@ -145,6 +178,11 @@ impl DaemonFixture {
     }
 
     fn send(&self, command_json: &str) -> serde_json::Value {
+        let payload = attach_auth_token(&self.socket_path, command_json);
+        self.send_raw_unauthenticated(&payload)
+    }
+
+    fn send_raw_unauthenticated(&self, command_json: &str) -> serde_json::Value {
         let command_name = serde_json::from_str::<serde_json::Value>(command_json)
             .ok()
             .and_then(|command| command["command"].as_str().map(str::to_owned))
@@ -371,6 +409,47 @@ fn daemon_ping_roundtrip_over_ipc() {
 
 #[test]
 #[serial]
+fn daemon_rejects_unauthenticated_and_wrong_token_commands() {
+    let daemon = DaemonFixture::start();
+
+    let missing = daemon.send_raw_unauthenticated(r#"{"command":"ping"}"#);
+    assert_eq!(missing["success"], false, "{missing}");
+    assert!(
+        missing["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Unauthorized")),
+        "expected Unauthorized error for missing token: {missing}"
+    );
+
+    let wrong = daemon.send_raw_unauthenticated(&format!(
+        r#"{{"command":"status","auth_token":"{}"}}"#,
+        "0".repeat(64)
+    ));
+    assert_eq!(wrong["success"], false, "{wrong}");
+    assert!(
+        wrong["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Unauthorized")),
+        "expected Unauthorized error for wrong token: {wrong}"
+    );
+
+    let unauth_shutdown = daemon.send_raw_unauthenticated(r#"{"command":"shutdown"}"#);
+    assert_eq!(unauth_shutdown["success"], false, "{unauth_shutdown}");
+    assert!(
+        unauth_shutdown["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Unauthorized")),
+        "expected Unauthorized error for unauthenticated shutdown: {unauth_shutdown}"
+    );
+
+    // Daemon must remain alive and answer authenticated requests.
+    let alive = daemon.send(r#"{"command":"ping"}"#);
+    assert_eq!(alive["success"], true, "{alive}");
+    daemon.shutdown();
+}
+
+#[test]
+#[serial]
 fn second_daemon_cannot_take_ownership_of_a_live_runtime() {
     let daemon = DaemonFixture::start();
 
@@ -526,10 +605,11 @@ fn daemon_set_volume_roundtrip_over_ipc() {
 fn daemon_shutdown_over_ipc_stops_process() {
     let mut daemon = DaemonFixture::start();
 
-    // Send shutdown; the daemon may exit before writing a response, so we
-    // only verify that the process terminates afterwards.
+    // Send authenticated shutdown; the daemon may exit before writing a response,
+    // so we only verify that the process terminates afterwards.
     let mut stream = connect_daemon(&daemon.socket_path);
-    writeln!(stream, r#"{{"command":"shutdown"}}"#).expect("write shutdown");
+    let shutdown_payload = attach_auth_token(&daemon.socket_path, r#"{"command":"shutdown"}"#);
+    writeln!(stream, "{shutdown_payload}").expect("write shutdown");
     drop(stream);
 
     for _ in 0..100 {
@@ -566,7 +646,8 @@ fn daemon_shutdown_drains_clients_and_allows_immediate_restart() {
 
     let started = Instant::now();
     let mut shutdown = connect_daemon(&daemon.socket_path);
-    writeln!(shutdown, r#"{{"command":"shutdown"}}"#).expect("write shutdown");
+    let shutdown_payload = attach_auth_token(&daemon.socket_path, r#"{"command":"shutdown"}"#);
+    writeln!(shutdown, "{shutdown_payload}").expect("write shutdown");
     drop(shutdown);
 
     for _ in 0..100 {

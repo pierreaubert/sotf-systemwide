@@ -17,7 +17,10 @@ enum IpcLine {
     Line(String),
 }
 
-fn read_ipc_line_bounded<R: BufRead>(reader: &mut R, buffer: &mut Vec<u8>) -> std::io::Result<IpcLine> {
+fn read_ipc_line_bounded<R: BufRead>(
+    reader: &mut R,
+    buffer: &mut Vec<u8>,
+) -> std::io::Result<IpcLine> {
     buffer.clear();
     loop {
         let available = reader.fill_buf()?;
@@ -65,10 +68,16 @@ fn main() {
     );
 
     let mut empty = BufReader::new(&b"\n"[..]);
-    assert_eq!(read_ipc_line_bounded(&mut empty, &mut buffer).unwrap(), IpcLine::Empty);
+    assert_eq!(
+        read_ipc_line_bounded(&mut empty, &mut buffer).unwrap(),
+        IpcLine::Empty
+    );
 
     let mut eof = BufReader::new(&b""[..]);
-    assert_eq!(read_ipc_line_bounded(&mut eof, &mut buffer).unwrap(), IpcLine::Eof);
+    assert_eq!(
+        read_ipc_line_bounded(&mut eof, &mut buffer).unwrap(),
+        IpcLine::Eof
+    );
 
     let mut bad = BufReader::new(&b"\xff\xfe\n"[..]);
     assert_eq!(

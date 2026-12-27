@@ -43,7 +43,10 @@ fn main() {
     let stopped = DaemonOverview::from_status("Stopped");
     assert!(!stopped.playing);
     assert_eq!(stopped.state, PlaybackState::Stopped);
-    assert_eq!((stopped.volume, stopped.sample_rate, stopped.channels), (1.0, 48_000, 2));
+    assert_eq!(
+        (stopped.volume, stopped.sample_rate, stopped.channels),
+        (1.0, 48_000, 2)
+    );
     assert!(stopped.applied_output_device.is_none());
 
     let playing = DaemonOverview::from_status("Playing");

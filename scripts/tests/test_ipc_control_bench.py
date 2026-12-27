@@ -90,6 +90,16 @@ class ClientCanaries(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "fixture failure"):
                 bench.checked_request(endpoint, {"command": "ping"}, 1)
 
+    def test_checked_request_attaches_auth_token_when_token_file_exists(self):
+        with responder([b'{"success":true,"data":{}}\n']) as (endpoint, received):
+            token_path = endpoint + ".token"
+            token = "b" * 64
+            with open(token_path, "w", encoding="utf-8") as handle:
+                handle.write(token + "\n")
+            os.chmod(token_path, 0o600)
+            bench.checked_request(endpoint, {"command": "ping"}, 1)
+            self.assertIn(f'"auth_token":"{token}"'.encode(), received[0])
+
 
 if __name__ == "__main__":
     unittest.main()

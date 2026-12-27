@@ -20,13 +20,49 @@ import pathlib
 import platform
 import select
 import socket
+import stat
 import subprocess
 import tempfile
 import threading
 import time
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_TOKEN_FILE_BYTES = 256
 PROBES = ("ping", "get_snapshot", "get_metering")
+
+
+def read_auth_token(endpoint: str) -> str | None:
+    """Read `<endpoint>.token` if present, refusing symlinks or foreign owners."""
+    token_path = endpoint + ".token"
+    try:
+        metadata = os.lstat(token_path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(metadata.st_mode):
+        raise PermissionError(f"IPC token path {token_path} is not a regular file")
+    if metadata.st_uid not in (os.getuid(), 0):
+        raise PermissionError(f"IPC token path {token_path} is owned by a foreign user")
+    if metadata.st_size > MAX_TOKEN_FILE_BYTES:
+        raise ValueError(f"IPC token path {token_path} exceeds {MAX_TOKEN_FILE_BYTES} bytes")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(token_path, flags)
+    with os.fdopen(fd, "rb") as handle:
+        raw = handle.read(MAX_TOKEN_FILE_BYTES + 1)
+    if len(raw) > MAX_TOKEN_FILE_BYTES:
+        raise ValueError(f"IPC token path {token_path} exceeds {MAX_TOKEN_FILE_BYTES} bytes")
+    token = raw.decode("utf-8").strip()
+    if not token:
+        raise ValueError(f"IPC token path {token_path} is empty")
+    return token
+
+
+def with_auth_token(endpoint: str, command: dict) -> dict:
+    payload = dict(command)
+    if "auth_token" not in payload:
+        token = read_auth_token(endpoint)
+        if token is not None:
+            payload["auth_token"] = token
+    return payload
 
 
 def request(endpoint: str, body: bytes, timeout: float) -> tuple[dict, int]:
@@ -55,7 +91,7 @@ def encoded(command: dict) -> bytes:
 
 
 def checked_request(endpoint: str, command: dict, timeout: float = 3.0) -> tuple[dict, int]:
-    response, elapsed = request(endpoint, encoded(command), timeout)
+    response, elapsed = request(endpoint, encoded(with_auth_token(endpoint, command)), timeout)
     if not response["success"]:
         raise RuntimeError(f"{command['command']} failed: {response.get('error')}")
     return response, elapsed
@@ -84,7 +120,7 @@ def probe(endpoint: str, command: str, stop: threading.Event, args) -> dict:
     durations: list[int] = []
     errors: list[dict] = []
     transitions = unavailable = stale = without_observation = 0
-    body = encoded({"command": command})
+    body = encoded(with_auth_token(endpoint, {"command": command}))
     while not stop.is_set():
         started = time.perf_counter_ns()
         try:

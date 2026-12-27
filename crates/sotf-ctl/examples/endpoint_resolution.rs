@@ -80,5 +80,8 @@ fn main() {
 #[cfg(not(unix))]
 fn main() {
     println!("Unix socket resolution is Unix-only; see transport.rs for Windows endpoints.");
-    println!("default timeout: {:?}", sotf_ctl::transport::DEFAULT_TIMEOUT);
+    println!(
+        "default timeout: {:?}",
+        sotf_ctl::transport::DEFAULT_TIMEOUT
+    );
 }
