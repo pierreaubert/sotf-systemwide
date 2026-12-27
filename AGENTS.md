@@ -108,3 +108,8 @@ fast instead of at Apple.
 - Audio data encrypted in shared memory (ChaCha20-Poly1305)
 - Peer credential verification: `SO_PEERCRED` (Linux), `getpeereid` (macOS), loopback-only (Windows)
 - Secure socket directory permissions
+
+<!-- SPECKIT START -->
+For additional context about technologies to be used, project structure,
+shell commands, and other important information, read the current plan
+<!-- SPECKIT END -->
