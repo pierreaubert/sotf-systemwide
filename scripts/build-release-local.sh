@@ -274,13 +274,13 @@ expected_artifacts() {
     if ! $SKIP_LOCAL; then
         echo "sotf-systemwide-${VERSION}-macos-arm64.pkg"
         echo "sotf-systemwide-${VERSION}-linux-arm64.tar.gz"
-        echo "sotf-systemwide-${VERSION}-linux-arm64.AppImage"
+        echo "sotf-systemwide-${VERSION}-linux-arm64.run"
         echo "sotf-systemwide_${VERSION}_arm64.deb"
         echo "sotf-systemwide-${VERSION}-windows-arm64.zip"
     fi
     if ! $SKIP_REMOTE; then
         echo "sotf-systemwide-${VERSION}-linux-x86_64.tar.gz"
-        echo "sotf-systemwide-${VERSION}-linux-x86_64.AppImage"
+        echo "sotf-systemwide-${VERSION}-linux-x86_64.run"
         echo "sotf-systemwide_${VERSION}_amd64.deb"
         echo "sotf-systemwide-${VERSION}-windows-x64.zip"
     fi

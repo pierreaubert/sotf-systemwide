@@ -7720,7 +7720,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-gpui-toolkit-gpui-wgpu"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -7749,7 +7749,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-gpui-toolkit-gpui-windows"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "etagere",

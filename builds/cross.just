@@ -38,12 +38,12 @@ cross:
 # remote x86 builder needs no just installation)
 # ----------------------------------------------------------------------
 
-# Linux ARM64: AppImage + tarball + .deb -> dist/
+# Linux ARM64: installer (.run) + tarball + .deb -> dist/
 [group('docker')]
 docker-linux-arm64:
 	./scripts/cross-docker.sh linux-arm64
 
-# Linux x86_64: AppImage + tarball + .deb -> dist/
+# Linux x86_64: installer (.run) + tarball + .deb -> dist/
 [group('docker')]
 docker-linux-x86:
 	./scripts/cross-docker.sh linux-x86

@@ -62,10 +62,14 @@ fails.
 ### Platform support
 
 - **macOS**: Full support via CoreAudio HAL driver (`--features hal`)
-- **Linux**: The installer adds a "SotF Virtual" PipeWire sink
-  (`10-sotf-virtual-sink.conf`); select it as the system output and the
-  daemon captures its monitor through the native PipeWire driver,
-  processes it, and plays to the output chosen in SotF. The cpal
+- **Linux**: The Linux installer (`.run` self-extracting archive or `.deb`
+  package) deploys `sotf-daemon` (systemd user unit), `sotf-tray` (system
+  tray + GPUI configuration window with XDG autostart), `sotf-ctl` (CLI for
+  inspecting and configuring the daemon), and the "SotF Virtual" PipeWire
+  sink (`10-sotf-virtual-sink.conf`). Select "SotF Virtual" as the system
+  output and the daemon captures its monitor through the native PipeWire
+  driver, processes it, and plays to the output chosen in SotF (via
+  `sotf-tray` or `sotf-ctl config`). The cpal
   capture driver remains available (`SOTF_SYSTEMWIDE_DRIVER=cpal`) for
   ALSA-only setups with an explicit `SOTF_CAPTURE_DEVICE`. The daemon
   never captures the default microphone by mistake: with no monitor

@@ -37,17 +37,19 @@ check_fails() {
     fi
 }
 
-for script in scripts/build-release-local.sh scripts/cross-docker.sh scripts/build-windows-zip.sh; do
+for script in scripts/build-release-local.sh scripts/cross-docker.sh scripts/build-windows-zip.sh scripts/build-linux.sh; do
     check "bash -n $script" bash -n "$script"
 done
+check "sh -n builds/linux/install.sh" sh -n builds/linux/install.sh
 if command -v shellcheck >/dev/null 2>&1; then
     check "shellcheck release scripts" shellcheck -S warning \
-        scripts/build-release-local.sh scripts/cross-docker.sh scripts/build-windows-zip.sh
+        scripts/build-release-local.sh scripts/cross-docker.sh scripts/build-windows-zip.sh scripts/build-linux.sh builds/linux/install.sh
 fi
 
-# Unknown targets/labels are hard errors, never silent no-ops.
+# Unknown targets/labels and removed AppImage mode are hard errors, never silent no-ops.
 check_fails "cross-docker rejects unknown target" ./scripts/cross-docker.sh plan9-mips
 check_fails "zip script rejects unknown arch" ./scripts/build-windows-zip.sh /dev/null sparc
+check_fails "build-linux rejects --appimage" ./scripts/build-linux.sh --appimage
 
 # Zip packaging parity with build-windows.ps1 (name + root contents).
 workdir=$(mktemp -d)
@@ -67,13 +69,58 @@ check "zip stages third-party notices" grep -q '^notices/' <<< "$listing"
 check "README is versioned" \
     sh -c "unzip -p '$zip_path' README.txt | grep -q 'SotF Systemwide v$version (Windows x64)'"
 
+# Self-extracting Linux .run installer: build, extract, user install, and uninstall.
+linux_bundle_name="sotf-systemwide-${version}-linux-x86_64"
+linux_stage="$workdir/$linux_bundle_name"
+mkdir -p "$linux_stage/share/doc/sotf"
+printf '#!/bin/sh\necho daemon\n' > "$linux_stage/sotf-daemon"
+printf '#!/bin/sh\necho ctl\n' > "$linux_stage/sotf-ctl"
+printf '#!/bin/sh\necho tray\n' > "$linux_stage/sotf-tray"
+chmod 755 "$linux_stage/sotf-daemon" "$linux_stage/sotf-ctl" "$linux_stage/sotf-tray"
+cp builds/linux/sotf-daemon.service builds/linux/10-sotf-virtual-sink.conf \
+    builds/linux/sotf-tray.desktop builds/linux/sotf-daemon.png builds/linux/install.sh "$linux_stage/"
+chmod 755 "$linux_stage/install.sh"
+printf 'notice\n' > "$linux_stage/share/doc/sotf/NOTICE.txt"
+tar -czf "$workdir/${linux_bundle_name}.tar.gz" -C "$workdir" "$linux_bundle_name"
+run_installer="$workdir/${linux_bundle_name}.run"
+check "build-linux wraps tarball into .run installer" \
+    bash -c "source scripts/build-linux.sh; create_installer_from_tarball '$workdir/${linux_bundle_name}.tar.gz' '$run_installer' '$version' '$linux_bundle_name'"
+check ".run installer is executable" test -x "$run_installer"
+check ".run --version reports version" \
+    sh -c "'$run_installer' --version | grep -q 'sotf-systemwide-installer $version'"
+check ".run --extract-only unpacks payload" \
+    sh -c "'$run_installer' --extract-only '$workdir/extracted' && test -x '$workdir/extracted/$linux_bundle_name/install.sh'"
+fake_home="$workdir/fake-home"
+mkdir -p "$fake_home"
+check ".run --no-start deploys daemon, CLI, tray UI, unit, PipeWire sink, and desktop files" \
+    env HOME="$fake_home" XDG_CONFIG_HOME="$fake_home/.config" XDG_DATA_HOME="$fake_home/.local/share" \
+    "$run_installer" --no-start
+check "installed sotf-daemon" test -x "$fake_home/.local/bin/sotf-daemon"
+check "installed sotf-ctl" test -x "$fake_home/.local/bin/sotf-ctl"
+check "installed sotf-tray" test -x "$fake_home/.local/bin/sotf-tray"
+check "installed systemd user unit with rewritten ExecStart" \
+    grep -qF "ExecStart=$fake_home/.local/bin/sotf-daemon" "$fake_home/.config/systemd/user/sotf-daemon.service"
+check "installed PipeWire virtual sink" test -f "$fake_home/.config/pipewire/pipewire.conf.d/10-sotf-virtual-sink.conf"
+check "installed tray desktop entry" \
+    grep -qF "Exec=$fake_home/.local/bin/sotf-tray" "$fake_home/.local/share/applications/sotf-tray.desktop"
+check "installed tray autostart entry" test -f "$fake_home/.config/autostart/sotf-tray.desktop"
+check "installed tray icon" test -f "$fake_home/.local/share/icons/hicolor/256x256/apps/sotf-systemwide.png"
+check ".run --uninstall removes deployed files" \
+    env HOME="$fake_home" XDG_CONFIG_HOME="$fake_home/.config" XDG_DATA_HOME="$fake_home/.local/share" \
+    "$run_installer" --uninstall
+check "uninstalled sotf-daemon" test ! -e "$fake_home/.local/bin/sotf-daemon"
+check "uninstalled sotf-tray" test ! -e "$fake_home/.local/bin/sotf-tray"
+check "uninstalled sotf-ctl" test ! -e "$fake_home/.local/bin/sotf-ctl"
+check "uninstalled systemd unit" test ! -e "$fake_home/.config/systemd/user/sotf-daemon.service"
+check "uninstalled unmodified PipeWire sink" test ! -e "$fake_home/.config/pipewire/pipewire.conf.d/10-sotf-virtual-sink.conf"
+
 # Orchestrator dry-run prints the full expected matrix and exits 0.
 dry_out=$(./scripts/build-release-local.sh --dry-run 2>&1)
 for artifact in \
     "sotf-systemwide-${version}-macos-arm64.pkg" \
-    "sotf-systemwide-${version}-linux-arm64.AppImage" \
+    "sotf-systemwide-${version}-linux-arm64.run" \
     "sotf-systemwide-${version}-windows-arm64.zip" \
-    "sotf-systemwide-${version}-linux-x86_64.AppImage" \
+    "sotf-systemwide-${version}-linux-x86_64.run" \
     "sotf-systemwide-${version}-windows-x64.zip" \
     "sotf-systemwide_${version}_amd64.deb"; do
     check "dry-run expects $artifact" sh -c "echo \"\$0\" | grep -q '$artifact'" "$dry_out"

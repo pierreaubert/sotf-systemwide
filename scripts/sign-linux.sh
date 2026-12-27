@@ -185,12 +185,12 @@ is_current_linux_artifact() {
         *.bundle|*.sig|*.cert) return 1 ;;
     esac
 
-    # Cosign whitelist: .AppImage, Linux .tar.gz, .deb, and SHA256SUMS for the
-    # current version. Apple-signed macOS artifacts and Microsoft-Store-signed
+    # Cosign whitelist: Linux .run installer, Linux .tar.gz, .deb, and SHA256SUMS
+    # for the current version. Apple-signed macOS artifacts and Microsoft-Store-signed
     # .msix are signed via their platform chains, while SHA256SUMS covers the
     # complete release matrix.
     case "$name" in
-        *"$VERSION"*.AppImage|*"$VERSION"*.appimage)
+        *"$VERSION"*linux*.run)
             return 0
             ;;
         *"$VERSION"*linux*.tar.gz)

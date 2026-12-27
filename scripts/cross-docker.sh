@@ -12,8 +12,8 @@
 #   ./scripts/cross-docker.sh <target> [--skip-image-build]
 #
 # Targets:
-#   linux-arm64     AppImage + tarball + .deb (aarch64, GNU)
-#   linux-x86       AppImage + tarball + .deb (x86_64, GNU)
+#   linux-arm64     installer (.run) + tarball + .deb (aarch64, GNU)
+#   linux-x86       installer (.run) + tarball + .deb (x86_64, GNU)
 #   windows-arm64   dist zip with sotf-daemon.exe (aarch64-pc-windows-gnullvm)
 #   windows-x86     dist zip with sotf-daemon.exe (x86_64-pc-windows-gnullvm)
 #
@@ -122,7 +122,7 @@ case "$TARGET" in
             -e CARGO_HOME=/usr/local/cargo \
             -e CARGO_TARGET_DIR=/build-target \
             -e CARGO_INCREMENTAL=0 \
-            "$IMAGE" ./scripts/build-linux.sh --appimage --deb
+            "$IMAGE" ./scripts/build-linux.sh --installer --deb
         ;;
     windows-*)
         # Target-specific compiler/linker environment, as ENV lines in

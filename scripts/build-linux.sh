@@ -1,25 +1,24 @@
 #!/bin/bash
 #
-# Build script for the SotF systemwide daemon on Linux
-# Creates a distributable tarball, and optionally an AppImage and a .deb.
+# Build script for SotF Systemwide on Linux (daemon + tray UI + sotf-ctl CLI).
+# Creates a distributable tarball (.tar.gz), a self-extracting Linux installer
+# (.run), and optionally a Debian/Ubuntu package (.deb).
 #
 # Usage:
-#   ./build-linux.sh                    # Build release binary + tarball (native Linux)
-#   ./build-linux.sh --appimage         # Also create an AppImage (native Linux only)
+#   ./build-linux.sh                    # Build binaries + tarball + .run installer
+#   ./build-linux.sh --installer        # Explicitly enable .run installer (default)
+#   ./build-linux.sh --no-installer     # Skip .run installer creation
 #   ./build-linux.sh --deb              # Also create a .deb package (Debian/Ubuntu)
-#   ./build-linux.sh --install-tools    # Download and install linuxdeploy
-#   ./build-linux.sh --appimage --deb   # All three artifacts (mirrors ../sotf)
+#   ./build-linux.sh --installer --deb  # All Linux artifacts (.tar.gz + .run + .deb)
 #
 # Cross-compiling from macOS is not supported by this script: use the Docker
-# pattern from ../sotf (builds/cross.just), mounting the whole all_of_sotf
-# tree so the ../sotf-daw path dependencies resolve, then run this script
-# natively inside the container.
+# pattern from builds/cross.just (scripts/cross-docker.sh), mounting the whole
+# all_of_sotf tree so the ../sotf-daw path dependencies resolve, then run this
+# script natively inside the container.
 #
 # Prerequisites:
 #   - Rust toolchain
-#   - libasound2-dev + pkg-config (cpal/ALSA capture; see
-#     builds/systemwide/Dockerfile.test-linux-arm64)
-#   - For AppImage: linuxdeploy (auto-downloaded if missing, or use --install-tools)
+#   - libasound2-dev + libpipewire-0.3-dev + libspa-0.2-dev + pkg-config
 #   - For .deb: dpkg-deb (usually pre-installed on Debian/Ubuntu)
 #
 
@@ -37,7 +36,9 @@ PACKAGE_NAME="sotf-daemon"
 SERVICE_NAME="sotf-daemon.service"
 SINK_CONF_NAME="10-sotf-virtual-sink.conf"
 TRAY_DESKTOP_NAME="sotf-tray.desktop"
-DESKTOP_NAME="org.spinorama.sotf-daemon"
+INSTALLER_SCRIPT_NAME="install.sh"
+ICON_SOURCE_NAME="sotf-daemon.png"
+ICON_INSTALLED_NAME="sotf-systemwide.png"
 
 # Paths
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,14 +56,12 @@ if [ -z "$VERSION" ]; then
 fi
 
 # Build options
-CREATE_APPIMAGE=false
+CREATE_INSTALLER=true
 CREATE_DEB=false
-INSTALL_TOOLS=false
 CLEAN=false
 TARGET=""
 BUILD_DIR=""
 DIST_DIR="$PROJECT_ROOT/dist"
-TOOLS_DIR="$PROJECT_ROOT/tools"
 ASSETS_DIR="$PROJECT_ROOT/builds/linux"
 
 # The daemon has no font/toolkit notice payloads (unlike the GPUI app); the
@@ -78,46 +77,50 @@ stage_linux_notices() {
     stage_nnnoiseless_model_notices "$PROJECT_ROOT/../sotf-daw" "$destination"
 }
 
-# linuxdeploy tool configuration
-LINUXDEPLOY_VERSION="continuous"
-LINUXDEPLOY_BIN=""
-
 # Parse arguments
-while [[ $# -gt 0 ]]; do
-    case $1 in
-        --appimage)
-            CREATE_APPIMAGE=true
-            shift
-            ;;
-        --deb)
-            CREATE_DEB=true
-            shift
-            ;;
-        --install-tools)
-            INSTALL_TOOLS=true
-            shift
-            ;;
-        --clean)
-            CLEAN=true
-            shift
-            ;;
-        --help|-h)
-            echo "Usage: $0 [options]"
-            echo ""
-            echo "Options:"
-            echo "  --appimage       Create AppImage (native Linux only)"
-            echo "  --deb            Create .deb package (Debian/Ubuntu)"
-            echo "  --install-tools  Download and install linuxdeploy"
-            echo "  --clean          Clean build directory before building"
-            echo "  --help           Show this help message"
-            exit 0
-            ;;
-        *)
-            echo "Unknown option: $1"
-            exit 1
-            ;;
-    esac
-done
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --installer)
+                CREATE_INSTALLER=true
+                shift
+                ;;
+            --no-installer)
+                CREATE_INSTALLER=false
+                shift
+                ;;
+            --deb)
+                CREATE_DEB=true
+                shift
+                ;;
+            --appimage)
+                echo "ERROR: AppImage is not supported for SotF Systemwide on Linux." >&2
+                echo "Systemwide deploys a systemd user daemon, PipeWire virtual sink, tray UI, and sotf-ctl CLI." >&2
+                echo "Use the self-extracting Linux installer (--installer, .run) or Debian package (--deb)." >&2
+                exit 2
+                ;;
+            --clean)
+                CLEAN=true
+                shift
+                ;;
+            --help|-h)
+                echo "Usage: $0 [options]"
+                echo ""
+                echo "Options:"
+                echo "  --installer      Create self-extracting .run installer (default)"
+                echo "  --no-installer   Skip .run installer creation"
+                echo "  --deb            Create .deb package (Debian/Ubuntu)"
+                echo "  --clean          Clean build directory before building"
+                echo "  --help           Show this help message"
+                exit 0
+                ;;
+            *)
+                echo "Unknown option: $1" >&2
+                exit 1
+                ;;
+        esac
+    done
+}
 
 # Set build directory based on CARGO_TARGET_DIR / CARGO_BUILD_TARGET.
 # Release cuts use the `dist` profile (fat LTO + codegen-units=1) — see
@@ -155,124 +158,20 @@ log_error() {
     echo -e "${RED}[ERROR]${NC} $1"
 }
 
-# Download and install linuxdeploy
-install_linuxdeploy() {
-    log_info "Installing linuxdeploy..."
-
-    # Detect architecture
-    local arch
-    arch=$(uname -m)
-    local tool_url
-
-    case "$arch" in
-        x86_64)
-            tool_url="https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_VERSION}/linuxdeploy-x86_64.AppImage"
-            ;;
-        aarch64|arm64)
-            tool_url="https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_VERSION}/linuxdeploy-aarch64.AppImage"
-            ;;
-        *)
-            log_error "Unsupported architecture for linuxdeploy: $arch"
-            log_info "Please download linuxdeploy manually from:"
-            log_info "  https://github.com/linuxdeploy/linuxdeploy/releases"
-            exit 1
-            ;;
+linux_arch_label() {
+    case "$(uname -m)" in
+        x86_64)        echo "x86_64" ;;
+        aarch64|arm64) echo "arm64" ;;
+        *)             uname -m ;;
     esac
-
-    mkdir -p "$TOOLS_DIR"
-
-    local tool_path="$TOOLS_DIR/linuxdeploy"
-
-    log_info "Downloading linuxdeploy for $arch..."
-    log_info "URL: $tool_url"
-
-    # Large release assets are truncated on some networks (curl 18 / short
-    # reads), so download with resume: each pass appends to any partial file
-    # (including stale ones from previous failed runs) until the transfer is
-    # reported complete. The partial file lives in $TOOLS_DIR, so a retry in
-    # a later run resumes instead of restarting.
-    local downloader=""
-    if command -v curl &> /dev/null; then
-        downloader="curl"
-    elif command -v wget &> /dev/null; then
-        downloader="wget"
-    else
-        log_error "Neither curl nor wget found. Please install one of them."
-        exit 1
-    fi
-
-    local pass=1
-    local max_passes=40
-    local complete=""
-    while [ "$pass" -le "$max_passes" ]; do
-        if [ "$downloader" = "curl" ]; then
-            if curl -L -C - --retry 3 --retry-all-errors -o "$tool_path" "$tool_url"; then
-                complete="1"
-                break
-            fi
-        else
-            if wget -c -O "$tool_path" "$tool_url"; then
-                complete="1"
-                break
-            fi
-        fi
-        log_info "Download pass $pass incomplete, resuming..."
-        pass=$((pass + 1))
-        sleep 5
-    done
-    if [ -z "$complete" ]; then
-        log_error "linuxdeploy download did not complete after $max_passes passes (partial kept in $tool_path, will resume on retry)"
-        exit 1
-    fi
-
-    chmod +x "$tool_path"
-
-    if [ ! -f "$tool_path" ] || [ ! -s "$tool_path" ]; then
-        log_error "Download failed or file is empty"
-        exit 1
-    fi
-
-    # Optional/enforced SHA-256 verification for downloaded linuxdeploy binary.
-    if [ -n "${LINUXDEPLOY_SHA256:-}" ]; then
-        local actual_sha
-        actual_sha=$(sha256sum "$tool_path" | awk '{print $1}')
-        if [ "$actual_sha" != "$LINUXDEPLOY_SHA256" ]; then
-            log_error "linuxdeploy SHA-256 mismatch: expected $LINUXDEPLOY_SHA256, got $actual_sha"
-            rm -f "$tool_path"
-            exit 1
-        fi
-        log_success "Verified linuxdeploy SHA-256 ($actual_sha)"
-    fi
-
-    # Verify the download by running it: a truncated AppImage fails here
-    # instead of later at package time.
-    local plugins
-    if [ -f /.dockerenv ] || [ ! -e /dev/fuse ]; then
-        plugins=$(APPIMAGE_EXTRACT_AND_RUN=1 "$tool_path" --list-plugins 2>&1) || {
-            log_error "Downloaded linuxdeploy is not functional (truncated download?)"
-            rm -f "$tool_path"
-            exit 1
-        }
-    else
-        plugins=$("$tool_path" --list-plugins 2>&1) || {
-            log_error "Downloaded linuxdeploy is not functional (truncated download?)"
-            rm -f "$tool_path"
-            exit 1
-        }
-    fi
-    log_info "linuxdeploy plugins: $plugins"
-
-    log_success "linuxdeploy installed to $tool_path"
 }
 
-run_linuxdeploy() {
-    # NO_STRIP: keep symbols like the .deb binaries (crash reports,
-    # and the artifact floor gate attributes SIMD by symbol name).
-    if [ -f /.dockerenv ] || [ ! -e /dev/fuse ]; then
-        NO_STRIP=1 APPIMAGE_EXTRACT_AND_RUN=1 "$LINUXDEPLOY_BIN" "$@"
-    else
-        NO_STRIP=1 "$LINUXDEPLOY_BIN" "$@"
-    fi
+deb_arch_label() {
+    case "$(uname -m)" in
+        x86_64)        echo "amd64" ;;
+        aarch64|arm64) echo "arm64" ;;
+        *)             uname -m ;;
+    esac
 }
 
 # Check prerequisites
@@ -282,20 +181,6 @@ check_prerequisites() {
     if ! command -v cargo &> /dev/null; then
         log_error "Rust/Cargo is not installed"
         exit 1
-    fi
-
-    if $CREATE_APPIMAGE; then
-        # Check for linuxdeploy in PATH or in tools directory, auto-download if missing
-        if command -v linuxdeploy &> /dev/null; then
-            LINUXDEPLOY_BIN="linuxdeploy"
-        elif [ -x "$TOOLS_DIR/linuxdeploy" ]; then
-            LINUXDEPLOY_BIN="$TOOLS_DIR/linuxdeploy"
-            log_info "Using linuxdeploy from $TOOLS_DIR"
-        else
-            log_info "linuxdeploy not found, downloading automatically..."
-            install_linuxdeploy
-            LINUXDEPLOY_BIN="$TOOLS_DIR/linuxdeploy"
-        fi
     fi
 
     if $CREATE_DEB; then
@@ -317,20 +202,19 @@ check_prerequisites() {
 clean_build() {
     if $CLEAN; then
         log_info "Cleaning build directory..."
-        cargo clean -p "$PACKAGE_NAME"
+        cargo clean -p "$PACKAGE_NAME" -p "$CTL_BINARY_NAME" -p "$TRAY_BINARY_NAME"
     fi
 }
 
-# Build the binary
+# Build the binaries
 build_binary() {
-    log_info "Building release binary..."
+    log_info "Building release binaries..."
 
     cd "$PROJECT_ROOT"
 
     # No --features hal here: driver-hal is macOS-only (see
     # target.'cfg(target_os = "macos")' in crates/daemon/Cargo.toml). On Linux
-    # the daemon captures through the cpal-backed driver with NullDriver as
-    # the status-only fallback.
+    # the daemon captures through PipeWire (or cpal fallback).
     log_info "Building native Linux daemon, CLI, and tray binaries..."
     cargo build --profile dist --package "$PACKAGE_NAME" --package sotf-ctl --package sotf-tray
 
@@ -356,26 +240,110 @@ build_binary() {
             --bin "$WORKER_BINARY_NAME"
     fi
 
-    log_success "Daemon and CLI binaries built successfully"
+    log_success "Daemon, CLI, and tray binaries built successfully"
 }
 
-# Create distribution tarball (always built)
+# Wrap an existing .tar.gz payload into a self-extracting .run installer.
+# Separated so unit tests can exercise the wrapper without a Linux cargo build.
+create_installer_from_tarball() {
+    local tarball_path="$1"
+    local output_run="$2"
+    local version="$3"
+    local bundle_dir_name="$4"
+
+    if [ ! -f "$tarball_path" ]; then
+        log_error "Tarball not found for installer wrapping: $tarball_path"
+        return 1
+    fi
+
+    {
+        cat <<RUN_HEADER
+#!/bin/sh
+# Self-extracting Linux installer for SotF Systemwide v${version}
+# Deploys sotf-daemon (systemd user service + PipeWire virtual sink),
+# sotf-tray (tray UI + autostart), and sotf-ctl (configuration CLI).
+set -eu
+
+INSTALLER_VERSION="${version}"
+BUNDLE_DIR_NAME="${bundle_dir_name}"
+EXTRACT_ONLY=""
+
+usage() {
+    cat <<'EOF'
+SotF Systemwide Linux Installer (v${version})
+
+Usage:
+  ./sotf-systemwide-${version}-linux-<arch>.run [options]
+
+Options:
+  --user                 Install for the current user under ~/.local (default)
+  --system               Install system-wide under /usr/local (requires root)
+  --prefix <dir>         Custom install prefix
+  --no-start             Deploy files only; do not start systemd service or tray UI
+  --uninstall            Stop daemon/tray and remove installed files
+  --extract-only <dir>   Extract installer payload into <dir> and exit
+  -V, --version          Print installer version and exit
+  -h, --help             Show this help message
+EOF
+}
+
+extract_archive() {
+    dest="\$1"
+    mkdir -p "\$dest"
+    archive_line=\$(awk '/^__ARCHIVE_BELOW__\$/ {print NR + 1; exit 0}' "\$0")
+    if [ -z "\$archive_line" ]; then
+        echo "Error: corrupted installer (missing archive marker)" >&2
+        exit 1
+    fi
+    tail -n +"\$archive_line" "\$0" | tar -xzf - -C "\$dest"
+}
+RUN_HEADER
+        cat <<'RUN_BODY'
+# Inspect wrapper-level flags before forwarding everything else to install.sh.
+for arg in "$@"; do
+    case "$arg" in
+        -V|--version)
+            echo "sotf-systemwide-installer $INSTALLER_VERSION"
+            exit 0
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+    esac
+done
+
+if [ "${1:-}" = "--extract-only" ]; then
+    if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "Error: --extract-only requires a destination directory" >&2
+        exit 2
+    fi
+    EXTRACT_ONLY="$2"
+    extract_archive "$EXTRACT_ONLY"
+    echo "Extracted SotF Systemwide payload to $EXTRACT_ONLY/$BUNDLE_DIR_NAME"
+    exit 0
+fi
+
+TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sotf-systemwide-install.XXXXXX")
+trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
+
+extract_archive "$TMP_DIR"
+exec "$TMP_DIR/$BUNDLE_DIR_NAME/install.sh" "$@"
+
+__ARCHIVE_BELOW__
+RUN_BODY
+    } > "$output_run"
+
+    cat "$tarball_path" >> "$output_run"
+    chmod 755 "$output_run"
+}
+
+# Create distribution tarball (always built) and self-extracting .run installer
 create_tarball() {
     log_info "Creating distribution tarball..."
 
-    # Normalize arch label to match the dist artifacts (arm64/x86_64).
     local arch
-    case "$(uname -m)" in
-        x86_64)
-            arch="x86_64"
-            ;;
-        aarch64|arm64)
-            arch="arm64"
-            ;;
-        *)
-            arch="$(uname -m)"
-            ;;
-    esac
+    arch=$(linux_arch_label)
 
     local tarball_name="${APP_NAME}-${VERSION}-linux-${arch}"
     local staging_dir="$DIST_DIR/$tarball_name"
@@ -395,8 +363,13 @@ create_tarball() {
         cp "$BUILD_DIR/$WORKER_BINARY_NAME" "$staging_dir/"
         chmod +x "$staging_dir/$WORKER_BINARY_NAME"
     fi
+
+    # Desktop entry and icon for sotf-tray
     if [ -f "$ASSETS_DIR/$TRAY_DESKTOP_NAME" ]; then
         cp "$ASSETS_DIR/$TRAY_DESKTOP_NAME" "$staging_dir/"
+    fi
+    if [ -f "$ASSETS_DIR/$ICON_SOURCE_NAME" ]; then
+        cp "$ASSETS_DIR/$ICON_SOURCE_NAME" "$staging_dir/$ICON_SOURCE_NAME"
     fi
 
     # systemd user unit
@@ -417,98 +390,65 @@ create_tarball() {
     # Resources directory.
     stage_linux_notices "$staging_dir/share/doc/sotf"
 
-    # Install script for user-level install (binary + systemd user unit)
-    cat > "$staging_dir/install-daemon.sh" << 'INSTALL_EOF'
-#!/bin/sh
-# Install sotf-daemon as a systemd user service.
-# Run as: ./install-daemon.sh [--uninstall]
-set -e
-
-BIN_DIR="$HOME/.local/bin"
-UNIT_DIR="$HOME/.config/systemd/user"
-PW_CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/pipewire/pipewire.conf.d"
-SINK_CONF="10-sotf-virtual-sink.conf"
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-
-if [ "$1" = "--uninstall" ]; then
-    systemctl --user disable --now sotf-daemon.service 2>/dev/null || true
-    rm -f "$UNIT_DIR/sotf-daemon.service"
-    rm -f "$BIN_DIR/sotf-daemon" "$BIN_DIR/sotf-ctl" "$BIN_DIR/sotf-tray" "$BIN_DIR/sotf-external-plugin-worker"
-    rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/sotf-tray.desktop"
-    # Remove the virtual-sink drop-in only if it is still exactly the
-    # file we shipped; a user-edited copy is theirs to keep/delete.
-    if [ -f "$PW_CONF_DIR/$SINK_CONF" ] && cmp -s "$PW_CONF_DIR/$SINK_CONF" "$SCRIPT_DIR/$SINK_CONF"; then
-        rm -f "$PW_CONF_DIR/$SINK_CONF"
-        echo "Removed $PW_CONF_DIR/$SINK_CONF (restart PipeWire to drop the sink)."
+    # Canonical Linux installer script (daemon + tray UI + CLI)
+    if [ ! -f "$ASSETS_DIR/$INSTALLER_SCRIPT_NAME" ]; then
+        log_error "Installer script not found: $ASSETS_DIR/$INSTALLER_SCRIPT_NAME"
+        exit 1
     fi
-    systemctl --user daemon-reload 2>/dev/null || true
-    echo "sotf-daemon uninstalled."
-    exit 0
-fi
+    cp "$ASSETS_DIR/$INSTALLER_SCRIPT_NAME" "$staging_dir/install.sh"
+    chmod 755 "$staging_dir/install.sh"
 
-mkdir -p "$BIN_DIR" "$UNIT_DIR" "$PW_CONF_DIR"
+    # Compatibility shim for older docs/scripts referencing install-daemon.sh
+    cat > "$staging_dir/install-daemon.sh" << 'COMPAT_EOF'
+#!/bin/sh
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+exec "$SCRIPT_DIR/install.sh" "$@"
+COMPAT_EOF
+    chmod 755 "$staging_dir/install-daemon.sh"
 
-cp "$SCRIPT_DIR/sotf-daemon" "$BIN_DIR/sotf-daemon"
-chmod +x "$BIN_DIR/sotf-daemon"
-if [ -f "$SCRIPT_DIR/sotf-ctl" ]; then
-    cp "$SCRIPT_DIR/sotf-ctl" "$BIN_DIR/sotf-ctl"
-    chmod +x "$BIN_DIR/sotf-ctl"
-fi
-if [ -f "$SCRIPT_DIR/sotf-tray" ]; then
-    cp "$SCRIPT_DIR/sotf-tray" "$BIN_DIR/sotf-tray"
-    chmod +x "$BIN_DIR/sotf-tray"
-fi
-if [ -f "$SCRIPT_DIR/sotf-tray.desktop" ]; then
-    AUTOSTART_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
-    mkdir -p "$AUTOSTART_DIR"
-    sed "s|^Exec=.*|Exec=$BIN_DIR/sotf-tray|" "$SCRIPT_DIR/sotf-tray.desktop" > "$AUTOSTART_DIR/sotf-tray.desktop"
-fi
-if [ -f "$SCRIPT_DIR/sotf-external-plugin-worker" ]; then
-    cp "$SCRIPT_DIR/sotf-external-plugin-worker" "$BIN_DIR/sotf-external-plugin-worker"
-    chmod +x "$BIN_DIR/sotf-external-plugin-worker"
-fi
-cp "$SCRIPT_DIR/sotf-daemon.service" "$UNIT_DIR/sotf-daemon.service"
-cp "$SCRIPT_DIR/$SINK_CONF" "$PW_CONF_DIR/$SINK_CONF"
-
-systemctl --user daemon-reload 2>/dev/null || true
-echo "sotf-daemon installed to $BIN_DIR/sotf-daemon"
-echo "Enable with: systemctl --user enable --now sotf-daemon.service"
-echo "Then restart PipeWire (systemctl --user restart pipewire.service)"
-echo "and select \"SotF Virtual\" as the system output in sound settings."
-INSTALL_EOF
-    chmod +x "$staging_dir/install-daemon.sh"
-
-    # Create a simple README
+    # Create README
     cat > "$staging_dir/README.txt" << EOF
 $APP_NAME v${VERSION}
 ========================
 
-System-wide audio processing daemon: captures system audio, runs it through
-the SOTF plugin chain, and outputs to physical devices. External GUIs control
-it over a Unix socket with JSON messages (one object per line).
+System-wide audio processing daemon, tray UI, and configuration CLI for Linux:
+captures system audio through a PipeWire virtual sink, runs it through the SOTF
+plugin chain, and outputs to physical devices.
 
-Running
--------
-./sotf-daemon
+Components
+----------
+- sotf-daemon : background audio processing service (systemd user unit)
+- sotf-tray   : system tray icon and on-demand GPUI configuration window
+- sotf-ctl    : command-line tool to inspect and configure the daemon
 
-Install as a systemd user service
-----------------------------------
-Run the install script:
+Install (user-level, default)
+-----------------------------
+    ./install.sh
 
-    ./install-daemon.sh
+Installs binaries to ~/.local/bin, the systemd user unit to
+~/.config/systemd/user, the PipeWire virtual sink drop-in to
+~/.config/pipewire/pipewire.conf.d, and the tray UI desktop/autostart files.
 
-This installs the binary to ~/.local/bin and the unit to
-~/.config/systemd/user, then prints the systemctl command to enable it.
+Install (system-wide)
+---------------------
+    sudo ./install.sh --system
 
-To uninstall:
+Uninstall
+---------
+    ./install.sh --uninstall
 
-    ./install-daemon.sh --uninstall
+Configure via CLI
+-----------------
+    sotf-ctl status
+    sotf-ctl devices
+    sotf-ctl config --output-device "<your DAC>" --sample-rate 48000
+    sotf-ctl --help
 
 Requirements
 ------------
-- Linux x86_64 or ARM64
-- PipeWire (or PulseAudio) for audio capture/playback
-- systemd user session for the service unit
+- Linux x86_64 or ARM64 (Ubuntu 24.04 / glibc 2.39+ floor)
+- PipeWire (or PulseAudio/ALSA) for audio capture/playback
+- systemd user session for the background service unit
 
 For more information, visit: https://github.com/pierreaubert/all_of_sotf
 EOF
@@ -519,103 +459,17 @@ EOF
     rm -rf "$staging_dir"
 
     log_success "Tarball created: $DIST_DIR/${tarball_name}.tar.gz"
-}
 
-# Create AppImage (native Linux only)
-create_appimage() {
-    if ! $CREATE_APPIMAGE; then
-        return
+    if $CREATE_INSTALLER; then
+        local run_file="$DIST_DIR/${tarball_name}.run"
+        log_info "Creating self-extracting installer..."
+        create_installer_from_tarball \
+            "$DIST_DIR/${tarball_name}.tar.gz" \
+            "$run_file" \
+            "$VERSION" \
+            "$tarball_name"
+        log_success "Installer created: $run_file"
     fi
-
-    log_info "Creating AppImage..."
-
-    # Stage the AppDir on a local filesystem, not in $DIST_DIR: linuxdeploy's
-    # copy step fails with "Permission denied" when the AppDir lives on a
-    # Docker Desktop (virtiofs) bind mount, and the AppDir is transient —
-    # only $OUTPUT (written separately below) belongs in $DIST_DIR.
-    local appdir_parent
-    appdir_parent=$(mktemp -d)
-    local appdir="$appdir_parent/${APP_NAME}.AppDir"
-
-    # Use the canonical desktop file from builds/linux/
-    local desktop_file="$ASSETS_DIR/${DESKTOP_NAME}.desktop"
-    if [ ! -f "$desktop_file" ]; then
-        log_error "Desktop file not found: $desktop_file"
-        exit 1
-    fi
-
-    # Prepare icon when one is shipped in builds/linux/
-    local icon_file=""
-    if [ -f "$ASSETS_DIR/sotf-daemon.png" ]; then
-        local resized_icon="$DIST_DIR/sotf-daemon.png"
-        if command -v convert &> /dev/null; then
-            convert "$ASSETS_DIR/sotf-daemon.png" -resize 256x256 "$resized_icon"
-            icon_file="$resized_icon"
-        elif command -v ffmpeg &> /dev/null; then
-            ffmpeg -y -i "$ASSETS_DIR/sotf-daemon.png" -vf scale=256:256 "$resized_icon" 2>/dev/null
-            icon_file="$resized_icon"
-        else
-            cp "$ASSETS_DIR/sotf-daemon.png" "$resized_icon"
-            icon_file="$resized_icon"
-        fi
-    else
-        log_warning "No icon in $ASSETS_DIR/sotf-daemon.png; building AppImage without one"
-    fi
-
-    # Normalize arch label to match the rest of the dist artifacts (arm64/x86_64,
-    # not aarch64).
-    local arch
-    case "$(uname -m)" in
-        aarch64|arm64) arch="arm64" ;;
-        x86_64)        arch="x86_64" ;;
-        *)             arch="$(uname -m)" ;;
-    esac
-    export OUTPUT="$DIST_DIR/${APP_NAME}-${VERSION}-linux-${arch}.AppImage"
-
-    # Prefer a cached type2 runtime (tools/runtime-<arch>): appimagetool
-    # otherwise downloads it from GitHub on every run, and that download
-    # 504s often enough to fail release builds. Extract one from any
-    # existing AppImage with:
-    #   dd if=<app>.AppImage of=tools/runtime-<arch> bs=1 \
-    #      count=$(<app>.AppImage --appimage-offset)
-    local runtime_file=""
-    case "$arch" in
-        x86_64) runtime_file="$TOOLS_DIR/runtime-x86_64" ;;
-        arm64)  runtime_file="$TOOLS_DIR/runtime-aarch64" ;;
-    esac
-    if [ -n "$runtime_file" ] && [ -f "$runtime_file" ]; then
-        export LDAI_RUNTIME_FILE="$runtime_file"
-        log_info "Using cached AppImage runtime: $runtime_file"
-    fi
-
-    local deploy_args=(
-        --appdir "$appdir"
-        --executable "$BUILD_DIR/$BINARY_NAME"
-        --desktop-file "$desktop_file"
-        --output appimage
-    )
-
-    if [ -n "$icon_file" ]; then
-        deploy_args+=(--icon-file "$icon_file")
-    fi
-
-    # Stage notices and helper binaries before the single linuxdeploy pass so
-    # they land in the final image. (--executable populates the AppDir.)
-    mkdir -p "$appdir/usr/bin" "$appdir/usr/share/doc/sotf"
-    cp "$BUILD_DIR/$CTL_BINARY_NAME" "$appdir/usr/bin/$CTL_BINARY_NAME"
-    chmod +x "$appdir/usr/bin/$CTL_BINARY_NAME"
-    cp "$BUILD_DIR/$TRAY_BINARY_NAME" "$appdir/usr/bin/$TRAY_BINARY_NAME"
-    chmod +x "$appdir/usr/bin/$TRAY_BINARY_NAME"
-    if [ -f "$BUILD_DIR/$WORKER_BINARY_NAME" ]; then
-        cp "$BUILD_DIR/$WORKER_BINARY_NAME" "$appdir/usr/bin/$WORKER_BINARY_NAME"
-        chmod +x "$appdir/usr/bin/$WORKER_BINARY_NAME"
-    fi
-    stage_linux_notices "$appdir/usr/share/doc/sotf"
-
-    run_linuxdeploy "${deploy_args[@]}"
-
-    rm -rf "$appdir_parent"
-    log_success "AppImage created: $OUTPUT"
 }
 
 # Create .deb package (Debian/Ubuntu)
@@ -626,21 +480,8 @@ create_deb() {
 
     log_info "Creating .deb package..."
 
-    # Determine architecture
-    local arch
     local deb_arch
-    arch=$(uname -m)
-    case "$arch" in
-        x86_64)
-            deb_arch="amd64"
-            ;;
-        aarch64|arm64)
-            deb_arch="arm64"
-            ;;
-        *)
-            deb_arch="$arch"
-            ;;
-    esac
+    deb_arch=$(deb_arch_label)
 
     local deb_name="sotf-systemwide_${VERSION}_${deb_arch}"
     local deb_dir="$DIST_DIR/${deb_name}"
@@ -652,6 +493,7 @@ create_deb() {
     mkdir -p "$deb_dir/usr/share/pipewire/pipewire.conf.d"
     mkdir -p "$deb_dir/usr/share/applications"
     mkdir -p "$deb_dir/etc/xdg/autostart"
+    mkdir -p "$deb_dir/usr/share/icons/hicolor/256x256/apps"
     mkdir -p "$deb_dir/usr/share/doc/sotf-systemwide"
 
     # Daemon, CLI, tray UI, and external-plugin worker binaries
@@ -670,6 +512,10 @@ create_deb() {
         cp "$ASSETS_DIR/$TRAY_DESKTOP_NAME" "$deb_dir/etc/xdg/autostart/$TRAY_DESKTOP_NAME"
         chmod 644 "$deb_dir/usr/share/applications/$TRAY_DESKTOP_NAME" \
             "$deb_dir/etc/xdg/autostart/$TRAY_DESKTOP_NAME"
+    fi
+    if [ -f "$ASSETS_DIR/$ICON_SOURCE_NAME" ]; then
+        cp "$ASSETS_DIR/$ICON_SOURCE_NAME" "$deb_dir/usr/share/icons/hicolor/256x256/apps/$ICON_INSTALLED_NAME"
+        chmod 644 "$deb_dir/usr/share/icons/hicolor/256x256/apps/$ICON_INSTALLED_NAME"
     fi
 
     # systemd user unit (.deb installs sotf-daemon to /usr/bin, not ~/.local/bin)
@@ -737,10 +583,10 @@ Depends: libasound2t64 | libasound2 (>= 1.0.16), libpipewire-0.3-0t64 | libpipew
 Recommends: pipewire | pulseaudio
 Maintainer: Pierre Aubert <pierre@spinorama.org>
 Homepage: https://github.com/pierreaubert/sotf-systemwide
-Description: System-wide audio processing daemon and CLI
+Description: System-wide audio processing daemon, tray UI, and CLI
  SotF Systemwide captures system audio, runs it through the SOTF plugin
- chain, and outputs to physical devices. Control it with sotf-ctl or
- external GUIs over a per-user Unix socket.
+ chain, and outputs to physical devices. Includes sotf-daemon (systemd user
+ service), sotf-tray (system tray and configuration UI), and sotf-ctl (CLI).
  .
  After installing, enable the user service with:
    systemctl --user enable --now sotf-daemon.service
@@ -750,10 +596,11 @@ EOF
 #!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
-    echo "SotF Systemwide installed."
+    echo "SotF Systemwide installed (sotf-daemon, sotf-tray, sotf-ctl)."
     echo "Enable the user service:  systemctl --user enable --now sotf-daemon.service"
     echo "Activate virtual sink:    systemctl --user restart pipewire.service (or log in again)"
-    echo "Inspect/control daemon:   sotf-ctl status"
+    echo "Start tray UI:            sotf-tray & (auto-starts on next login)"
+    echo "Configure via CLI:        sotf-ctl status / sotf-ctl config --help"
 fi
 exit 0
 DEB_POSTINST
@@ -797,16 +644,7 @@ DEB_PRERM
 
 # Main build process
 main() {
-    # Handle --install-tools first (standalone operation)
-    if $INSTALL_TOOLS; then
-        log_info "=========================================="
-        log_info "Installing AppImage Tools"
-        log_info "=========================================="
-        install_linuxdeploy
-        log_success "Tools installation complete!"
-        exit 0
-    fi
-
+    parse_args "$@"
     validate_linux_notice_sources
 
     log_info "=========================================="
@@ -818,10 +656,6 @@ main() {
     build_binary
     create_tarball
 
-    if $CREATE_APPIMAGE; then
-        create_appimage
-    fi
-
     if $CREATE_DEB; then
         create_deb
     fi
@@ -830,40 +664,26 @@ main() {
     log_success "Build complete!"
     log_info "=========================================="
 
-    local arch
-    local deb_arch
-    case "$(uname -m)" in
-        x86_64)
-            arch="x86_64"
-            deb_arch="amd64"
-            ;;
-        aarch64|arm64)
-            arch="arm64"
-            deb_arch="arm64"
-            ;;
-        *)
-            arch="$(uname -m)"
-            deb_arch="$(uname -m)"
-            ;;
-    esac
+    local arch deb_arch
+    arch=$(linux_arch_label)
+    deb_arch=$(deb_arch_label)
 
     local tarball_name="${APP_NAME}-${VERSION}-linux-${arch}"
     if [ -f "$DIST_DIR/${tarball_name}.tar.gz" ]; then
-        log_info "Tarball: $DIST_DIR/${tarball_name}.tar.gz"
-        log_info "Size: $(du -h "$DIST_DIR/${tarball_name}.tar.gz" | cut -f1)"
+        log_info "Tarball:   $DIST_DIR/${tarball_name}.tar.gz ($(du -h "$DIST_DIR/${tarball_name}.tar.gz" | cut -f1))"
     fi
 
-    if $CREATE_APPIMAGE && [ -f "$DIST_DIR/${APP_NAME}-${VERSION}-linux-${arch}.AppImage" ]; then
-        log_info "AppImage: $DIST_DIR/${APP_NAME}-${VERSION}-linux-${arch}.AppImage"
+    if $CREATE_INSTALLER && [ -f "$DIST_DIR/${tarball_name}.run" ]; then
+        log_info "Installer: $DIST_DIR/${tarball_name}.run ($(du -h "$DIST_DIR/${tarball_name}.run" | cut -f1))"
+        log_info "  User install:   ./${tarball_name}.run"
+        log_info "  System install: sudo ./${tarball_name}.run --system"
     fi
 
     local deb_file="$DIST_DIR/sotf-systemwide_${VERSION}_${deb_arch}.deb"
     if $CREATE_DEB && [ -f "$deb_file" ]; then
-        log_info ".deb: $deb_file"
-        log_info "Size: $(du -h "$deb_file" | cut -f1)"
-        log_info ""
-        log_info "Install with: sudo dpkg -i $deb_file"
-        log_info "Then enable: systemctl --user enable --now sotf-daemon.service"
+        log_info ".deb:      $deb_file ($(du -h "$deb_file" | cut -f1))"
+        log_info "  Install with: sudo dpkg -i $deb_file"
+        log_info "  Then enable:  systemctl --user enable --now sotf-daemon.service"
     fi
 }
 

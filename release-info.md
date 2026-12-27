@@ -59,7 +59,7 @@ Highlights:
 | Platform | File |
 | --- | --- |
 | macOS (Apple Silicon) | `sotf-systemwide-*-macos-arm64.pkg` |
-| Linux x86_64 / ARM64 | `sotf-systemwide-*-linux-*.AppImage`, `sotf-systemwide_*.deb`, or `.tar.gz` |
+| Linux x86_64 / ARM64 | `sotf-systemwide-*-linux-*.run` (installer), `sotf-systemwide_*.deb`, or `.tar.gz` |
 | Windows x64 / ARM64 | `sotf-systemwide-*-windows-*.zip` (`sotf-daemon.exe`) |
 
 Verify downloads against `SHA256SUMS-*.txt` published with the release.
@@ -70,8 +70,11 @@ Verify downloads against `SHA256SUMS-*.txt` published with the release.
   system output (System Settings → Sound) and pick your real output
   device in the SotF Systemwide menu-bar app. Logs live in
   `~/Library/Logs/SotF/`.
-- **Linux**: install the `.deb` (or unpack the tarball / run the
-  AppImage), then `systemctl --user enable --now sotf-daemon.service`.
+- **Linux**: run `chmod +x sotf-systemwide-*.run && ./sotf-systemwide-*.run`
+  (or `sudo dpkg -i sotf-systemwide_*.deb`) to deploy `sotf-daemon`,
+  `sotf-tray` (UI + autostart), `sotf-ctl` (CLI), the systemd user unit, and
+  the `SotF Virtual` PipeWire sink. Configure from the tray UI or with
+  `sotf-ctl config --help`.
 - **Windows**: unzip and run `sotf-daemon.exe` from a terminal; see the
   bundled `README.txt` for capture-device setup.
 
