@@ -334,13 +334,20 @@ final class SharedAudioBuffer {
         return 8 * multiplier
     }
 
+    /// Floor on the block size used to compute ring capacity so small IO
+    /// settings (64/128/256 frames) can still hold full CoreAudio `WriteMix`
+    /// callbacks (e.g. 512 stereo frames = 1034 encrypted floats). Must match
+    /// Rust `MIN_RING_BLOCK_FRAMES` in driver-hal consts.
+    private let kMinimumRingBlockFrames: Int = 512
+
     /// Validate before converting untrusted geometry into offsets or allocation sizes.
     private func validatedCapacity(sampleRate: UInt32, bufferFrames: UInt32, channelCount: UInt32) -> Int? {
         guard sampleRate > 0, sampleRate <= kMaximumSampleRate,
               bufferFrames > 0, bufferFrames <= kMaximumBufferFrames,
               channelCount > 0, channelCount <= kMaximumChannels else { return nil }
         // The bounds above make every multiplication fit in Int on supported hosts.
-        let capacity = Int(bufferFrames) * Int(channelCount) * ringBufferCount(forSampleRate: sampleRate)
+        let effectiveFrames = max(Int(bufferFrames), kMinimumRingBlockFrames)
+        let capacity = effectiveFrames * Int(channelCount) * ringBufferCount(forSampleRate: sampleRate)
         let alignedHeaderSize = (MemoryLayout<SharedAudioHeader>.size + 63) & ~63
         guard capacity * MemoryLayout<Float>.size <= memorySize - alignedHeaderSize else { return nil }
         return capacity

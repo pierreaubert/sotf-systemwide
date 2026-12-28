@@ -225,60 +225,6 @@ class AudioEngineClient {
         sendCommand(command, keepConnection: false)
     }
 
-    /// Read and validate the per-session IPC capability token beside `socketPath`.
-    /// Rejects symlinks, non-regular files, foreign owners, and oversized files.
-    private static func readIpcToken(for socketPath: String) -> String? {
-        let maxTokenBytes = 256
-        let tokenPath = socketPath + ".token"
-        var metadata = stat()
-        guard Darwin.lstat(tokenPath, &metadata) == 0,
-              (metadata.st_mode & S_IFMT) == S_IFREG,
-              metadata.st_uid == getuid() || metadata.st_uid == 0,
-              metadata.st_size >= 0,
-              metadata.st_size <= off_t(maxTokenBytes) else {
-            return nil
-        }
-
-        let fd = Darwin.open(tokenPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard fd >= 0 else {
-            return nil
-        }
-        defer { Darwin.close(fd) }
-
-        var openMeta = stat()
-        guard Darwin.fstat(fd, &openMeta) == 0,
-              (openMeta.st_mode & S_IFMT) == S_IFREG,
-              openMeta.st_uid == getuid() || openMeta.st_uid == 0 else {
-            return nil
-        }
-
-        var buffer = [UInt8](repeating: 0, count: maxTokenBytes + 1)
-        var totalRead = 0
-        while totalRead < buffer.count {
-            let chunk = buffer.withUnsafeMutableBufferPointer { ptr -> Int in
-                guard let base = ptr.baseAddress else { return -1 }
-                return Darwin.read(fd, base.advanced(by: totalRead), ptr.count - totalRead)
-            }
-            if chunk > 0 {
-                totalRead += chunk
-            } else if chunk == 0 {
-                break
-            } else if errno == EINTR {
-                continue
-            } else {
-                return nil
-            }
-        }
-        guard totalRead > 0 && totalRead <= maxTokenBytes else {
-            return nil
-        }
-        guard let text = String(bytes: buffer[0..<totalRead], encoding: .utf8) else {
-            return nil
-        }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     private func sendCommand(
         _ command: [String: Any],
         keepConnection: Bool
@@ -286,7 +232,7 @@ class AudioEngineClient {
         lastCommandSucceeded = false
         var payload = command
         if payload["auth_token"] == nil {
-            guard let token = Self.readIpcToken(for: socketPath) else {
+            guard let token = ConfigBarIPC.readIpcToken(for: socketPath) else {
                 print("Failed to read verified daemon IPC capability token")
                 return nil
             }

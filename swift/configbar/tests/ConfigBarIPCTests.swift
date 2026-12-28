@@ -84,6 +84,87 @@ final class ConfigBarIPCTests: XCTestCase {
         )
     }
 
+    func testProbeDaemonAttachesAuthTokenWhenSidecarExists() throws {
+        let path = "/tmp/sotf-configbar-token-\(getpid()).sock"
+        let tokenPath = path + ".token"
+        let token = "deadbeefcafebabe0123456789abcdef0123456789abcdef0123456789abcdef"
+        unlink(path)
+        unlink(tokenPath)
+        defer {
+            unlink(path)
+            unlink(tokenPath)
+        }
+        FileManager.default.createFile(
+            atPath: tokenPath,
+            contents: Data((token + "\n").utf8),
+            attributes: [.posixPermissions: 0o600]
+        )
+
+        var serverAddress = sockaddr_un()
+        serverAddress.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &serverAddress.sun_path) { rawBuffer in
+            path.withCString { pathCString in
+                _ = strlcpy(
+                    rawBuffer.baseAddress!.assumingMemoryBound(to: CChar.self),
+                    pathCString,
+                    rawBuffer.count
+                )
+            }
+        }
+
+        let serverFD = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(serverFD, 0)
+        defer { Darwin.close(serverFD) }
+        let bindResult = withUnsafePointer(to: &serverAddress) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
+                Darwin.bind(
+                    serverFD,
+                    sockaddrPointer,
+                    socklen_t(MemoryLayout<sockaddr_un>.size)
+                )
+            }
+        }
+        XCTAssertEqual(bindResult, 0)
+        XCTAssertEqual(Darwin.listen(serverFD, 1), 0)
+        let flags = Darwin.fcntl(serverFD, F_GETFL, 0)
+        _ = Darwin.fcntl(serverFD, F_SETFL, flags | O_NONBLOCK)
+
+        var receivedObject: [String: Any]?
+        let server = DispatchWorkItem {
+            var clientFD: Int32 = -1
+            let deadline = Date().addingTimeInterval(1.0)
+            while clientFD < 0 && Date() < deadline {
+                clientFD = Darwin.accept(serverFD, nil, nil)
+                if clientFD < 0 {
+                    usleep(1_000)
+                }
+            }
+            guard clientFD >= 0 else { return }
+            defer { Darwin.close(clientFD) }
+            var request = [UInt8](repeating: 0, count: 512)
+            let received = request.withUnsafeMutableBytes { buffer in
+                Darwin.recv(clientFD, buffer.baseAddress, buffer.count, 0)
+            }
+            guard received > 0,
+                  let trimmed = String(data: Data(request.prefix(received)), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                  let data = trimmed.data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return }
+            receivedObject = object
+            let response = Data("{\"success\":true,\"data\":{},\"error\":null}\n".utf8)
+            _ = response.withUnsafeBytes { buffer in
+                Darwin.send(clientFD, buffer.baseAddress, buffer.count, 0)
+            }
+        }
+        DispatchQueue.global().async(execute: server)
+
+        XCTAssertTrue(ConfigBarIPC.probeDaemon(socketPath: path, timeoutMilliseconds: 500))
+        XCTAssertEqual(server.wait(timeout: .now() + 1), .success)
+        XCTAssertEqual(receivedObject?["command"] as? String, "ping")
+        XCTAssertEqual(receivedObject?["auth_token"] as? String, token)
+    }
+
     func testDelayedDaemonOperationDoesNotBlockTheMainRunLoop() {
         let operationFinished = expectation(description: "delayed operation finishes")
         let mainQueueRemainsResponsive = expectation(description: "main queue remains responsive")

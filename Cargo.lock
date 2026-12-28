@@ -5635,12 +5635,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugins-neural"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "half",
+ "hex",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "plugins-spatial"
 version = "0.5.0"
 dependencies = [
  "realfft",
  "rustfft",
  "sotf-host",
+]
+
+[[package]]
+name = "plugins-spectral"
+version = "0.1.0"
+dependencies = [
+ "num-complex",
+ "realfft",
+ "rustfft",
 ]
 
 [[package]]
@@ -7307,7 +7331,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-callback-metrics"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "cpal",
  "driver-common",
@@ -7397,7 +7421,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-ctl"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "libc",
  "serde_json",
@@ -7880,7 +7904,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-host"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "arc-swap",
  "audioadapter-buffers",
@@ -8021,8 +8045,10 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-aec"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
+ "plugins-neural",
+ "plugins-spectral",
  "realfft",
  "rustfft",
  "serde",
@@ -8102,11 +8128,13 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-beamformer"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "math-dsp",
  "nalgebra",
+ "plugins-neural",
  "plugins-spatial",
+ "plugins-spectral",
  "realfft",
  "rustfft",
  "serde",
@@ -8116,13 +8144,14 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-binaural"
-version = "0.5.22"
+version = "0.5.23"
 dependencies = [
  "audioadapter-buffers",
  "hound",
  "log",
  "math-dsp",
  "math-rir",
+ "plugins-neural",
  "plugins-spatial",
  "realfft",
  "rustfft",
@@ -8183,10 +8212,12 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-de-esser"
-version = "0.5.11"
+version = "0.5.12"
 dependencies = [
  "math-dsp",
  "math-iir-fir",
+ "plugins-neural",
+ "plugins-spectral",
  "serde",
  "serde_json",
  "sotf-host",
@@ -8194,9 +8225,11 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-declick"
-version = "0.5.7"
+version = "0.5.8"
 dependencies = [
  "plugins-denoiser",
+ "plugins-neural",
+ "plugins-spectral",
  "serde",
  "serde_json",
  "sotf-host",
@@ -8213,9 +8246,11 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-denoiser"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "math-dsp",
+ "plugins-neural",
+ "plugins-spectral",
  "realfft",
  "rustfft",
  "serde",
@@ -8249,10 +8284,12 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-dynamic-eq"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "math-dsp",
  "math-iir-fir",
+ "plugins-neural",
+ "plugins-spectral",
  "serde",
  "serde_json",
  "sotf-host",
@@ -8278,10 +8315,12 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-gate"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "math-dsp",
  "math-iir-fir",
+ "plugins-neural",
+ "plugins-spectral",
  "serde",
  "serde_json",
  "sotf-host",
@@ -8310,9 +8349,11 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-hiss-reducer"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
  "plugins-denoiser",
+ "plugins-neural",
+ "plugins-spectral",
  "serde",
  "serde_json",
  "sotf-host",
@@ -8364,8 +8405,10 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-mono-to-stereo"
-version = "0.5.8"
+version = "0.5.9"
 dependencies = [
+ "plugins-neural",
+ "plugins-spectral",
  "serde",
  "sotf-host",
 ]
@@ -8396,8 +8439,10 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-pnd"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
+ "plugins-neural",
+ "plugins-spectral",
  "rustfft",
  "serde",
  "serde_json",
@@ -8436,9 +8481,11 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-speech-denoiser"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "plugins-denoiser",
+ "plugins-neural",
+ "plugins-spectral",
  "serde",
  "serde_json",
  "sotf-host",
@@ -8465,7 +8512,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-upmixer"
-version = "0.5.123"
+version = "0.5.124"
 dependencies = [
  "anyhow",
  "clap",
@@ -8474,6 +8521,8 @@ dependencies = [
  "math-dsp",
  "math-iir-fir",
  "ndarray",
+ "plugins-neural",
+ "plugins-spectral",
  "realfft",
  "rustfft",
  "serde",
@@ -8483,9 +8532,10 @@ dependencies = [
 
 [[package]]
 name = "sotf-plugin-xtc"
-version = "0.5.42"
+version = "0.5.43"
 dependencies = [
  "math-dsp",
+ "plugins-neural",
  "realfft",
  "rustfft",
  "serde",
@@ -8629,7 +8679,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-tray"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "env_logger",
  "ksni",

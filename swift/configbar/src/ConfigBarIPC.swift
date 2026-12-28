@@ -228,6 +228,60 @@ public enum ConfigBarIPC {
         }
     }
 
+    /// Read and validate the per-session IPC capability token beside `socketPath`.
+    /// Rejects symlinks, non-regular files, foreign owners, and oversized files.
+    public static func readIpcToken(for socketPath: String) -> String? {
+        let maxTokenBytes = 256
+        let tokenPath = socketPath + ".token"
+        var metadata = stat()
+        guard Darwin.lstat(tokenPath, &metadata) == 0,
+              (metadata.st_mode & S_IFMT) == S_IFREG,
+              metadata.st_uid == getuid() || metadata.st_uid == 0,
+              metadata.st_size >= 0,
+              metadata.st_size <= off_t(maxTokenBytes) else {
+            return nil
+        }
+
+        let fd = Darwin.open(tokenPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else {
+            return nil
+        }
+        defer { Darwin.close(fd) }
+
+        var openMeta = stat()
+        guard Darwin.fstat(fd, &openMeta) == 0,
+              (openMeta.st_mode & S_IFMT) == S_IFREG,
+              openMeta.st_uid == getuid() || openMeta.st_uid == 0 else {
+            return nil
+        }
+
+        var buffer = [UInt8](repeating: 0, count: maxTokenBytes + 1)
+        var totalRead = 0
+        while totalRead < buffer.count {
+            let chunk = buffer.withUnsafeMutableBufferPointer { ptr -> Int in
+                guard let base = ptr.baseAddress else { return -1 }
+                return Darwin.read(fd, base.advanced(by: totalRead), ptr.count - totalRead)
+            }
+            if chunk > 0 {
+                totalRead += chunk
+            } else if chunk == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+        guard totalRead > 0 && totalRead <= maxTokenBytes else {
+            return nil
+        }
+        guard let text = String(bytes: buffer[0..<totalRead], encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Probe the daemon without acquiring runtime-state locks. Full status is
     /// intentionally not used here: CoreAudio startup and pipeline replacement
     /// can hold those locks for several seconds while the daemon is healthy.
@@ -238,7 +292,16 @@ public enum ConfigBarIPC {
         guard let socketFD = connectUnixSocket(socketPath) else { return false }
         defer { Darwin.close(socketFD) }
 
-        let command = Data("{\"command\":\"ping\"}\n".utf8)
+        let commandObject: [String: Any]
+        if let token = readIpcToken(for: socketPath) {
+            commandObject = ["command": "ping", "auth_token": token]
+        } else {
+            commandObject = ["command": "ping"]
+        }
+        guard var command = try? JSONSerialization.data(withJSONObject: commandObject) else {
+            return false
+        }
+        command.append(0x0A)
         guard writeAll(fd: socketFD, data: command) else { return false }
 
         var framer = ConfigBarLineFramer(maxLineBytes: 64 * 1024)
