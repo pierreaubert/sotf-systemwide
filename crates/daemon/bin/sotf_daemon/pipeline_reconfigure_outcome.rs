@@ -294,11 +294,20 @@ fn handle_driver_config_change_inner(
         },
     ) {
         Ok(outcome) => {
+            // Keep HAL driver ACKs on a standard rate even when the output
+            // device only supports a lower fallback rate (e.g. 24 kHz HFP).
+            let hal_ack_rate = if SUPPORTED_SAMPLE_RATES.contains(&actual_rate) {
+                actual_rate
+            } else if SUPPORTED_SAMPLE_RATES.contains(&requested_rate) {
+                requested_rate
+            } else {
+                48_000
+            };
             let (mut active_config, mut result) = acknowledged_config_for_outcome(
                 requested_rate,
                 requested_frames,
                 requested_channels,
-                actual_rate,
+                hal_ack_rate,
                 outcome,
             );
             if let Some(native) = capture_config {

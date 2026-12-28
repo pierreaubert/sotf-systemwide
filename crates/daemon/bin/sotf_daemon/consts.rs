@@ -71,3 +71,9 @@ pub(super) fn metering_source_json(data_present: bool, channels: usize) -> Value
 
 /// Supported sample rates for driver config negotiation
 pub(super) const SUPPORTED_SAMPLE_RATES: [u32; 6] = [44100, 48000, 88200, 96000, 176400, 192000];
+
+/// Lower fallback sample rates accepted for output devices when none of
+/// `SUPPORTED_SAMPLE_RATES` are available (for example Bluetooth HFP/SCO
+/// headsets running at 24 kHz or 16 kHz). The capture driver stays on a
+/// standard rate and the engine resamples to the output rate.
+pub(super) const FALLBACK_SAMPLE_RATES: [u32; 5] = [8000, 16000, 22050, 24000, 32000];

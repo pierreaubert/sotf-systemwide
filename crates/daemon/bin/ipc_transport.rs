@@ -227,7 +227,9 @@ mod windows_pipe {
     use std::ptr::null_mut;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    #[cfg(test)]
+    use std::time::Instant;
     use windows_sys::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
         ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED,
@@ -562,6 +564,11 @@ mod windows_pipe {
         io_pending: bool,
     }
 
+    // SAFETY: `PendingAccept` uniquely owns its `OVERLAPPED` allocation and
+    // Windows handles; moving it between threads transfers exclusive access,
+    // and `Drop` cancels and drains any pending I/O before freeing `overlapped`.
+    unsafe impl Send for PendingAccept {}
+
     impl Drop for PendingAccept {
         fn drop(&mut self) {
             if self.io_pending
@@ -589,6 +596,14 @@ mod windows_pipe {
         pipe_name: String,
         acl: windows_acl::PrivateAcl,
         pending: Mutex<PendingAccept>,
+    }
+
+    impl std::fmt::Debug for WindowsPipeListener {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("WindowsPipeListener")
+                .field("pipe_name", &self.pipe_name)
+                .finish()
+        }
     }
 
     impl WindowsPipeListener {

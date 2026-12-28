@@ -37,10 +37,14 @@ pub(super) struct DeviceRegistry {
 }
 
 /// Pick the pipeline sample rate for one output device: the desired rate
-/// when the device supports it, otherwise the device default rate when it
-/// is one of the supported pipeline rates, else the highest supported rate
-/// not exceeding the desired one (or the highest overall). Returns None
-/// when the device supports none of the pipeline rates.
+/// when it is in `SUPPORTED_SAMPLE_RATES` and the device supports it,
+/// otherwise the device default rate when it is a supported standard rate,
+/// else the highest supported standard rate not exceeding the desired one
+/// (or the highest standard rate overall). When the device supports none of
+/// `SUPPORTED_SAMPLE_RATES`, falls back to `FALLBACK_SAMPLE_RATES` (e.g.
+/// 24 kHz / 16 kHz Bluetooth HFP) so playback can still open natively via
+/// engine resampling. Returns None when the device supports none of those
+/// rates.
 ///
 /// Without this check a stale 96 kHz HAL request drives a 48 kHz-max
 /// interface with a 96 kHz stream config; the device clock then runs at
@@ -52,24 +56,25 @@ pub(super) fn pick_supported_sample_rate(
     default_rate: Option<u32>,
 ) -> Option<u32> {
     let supports = |rate: u32| ranges.iter().any(|&(min, max)| min <= rate && rate <= max);
-    if supports(desired) {
+    if super::consts::SUPPORTED_SAMPLE_RATES.contains(&desired) && supports(desired) {
         return Some(desired);
     }
-    let candidates: Vec<u32> = super::consts::SUPPORTED_SAMPLE_RATES
-        .into_iter()
-        .filter(|&rate| supports(rate))
-        .collect();
-    if let Some(default_rate) = default_rate
-        && candidates.contains(&default_rate)
-    {
-        return Some(default_rate);
-    }
-    candidates
-        .iter()
-        .copied()
-        .filter(|&rate| rate <= desired)
-        .max()
-        .or_else(|| candidates.iter().copied().max())
+    let pick_from = |table: &[u32]| {
+        let candidates: Vec<u32> = table.iter().copied().filter(|&rate| supports(rate)).collect();
+        if let Some(default_rate) = default_rate
+            && candidates.contains(&default_rate)
+        {
+            return Some(default_rate);
+        }
+        candidates
+            .iter()
+            .copied()
+            .filter(|&rate| rate <= desired)
+            .max()
+            .or_else(|| candidates.iter().copied().max())
+    };
+    pick_from(&super::consts::SUPPORTED_SAMPLE_RATES)
+        .or_else(|| pick_from(&super::consts::FALLBACK_SAMPLE_RATES))
 }
 
 impl DeviceRegistry {
@@ -255,6 +260,24 @@ mod tests {
     }
 
     #[test]
+    fn pick_sample_rate_ignores_unsupported_desired_rate() {
+        assert_eq!(
+            pick_supported_sample_rate(24_000, &[(24_000, 48_000)], Some(48_000)),
+            Some(48_000)
+        );
+        // When only a lower fallback rate is available (e.g. AirPods HFP at
+        // 24 kHz), select it instead of failing rate negotiation.
+        assert_eq!(
+            pick_supported_sample_rate(48_000, &[(24_000, 24_000)], Some(24_000)),
+            Some(24_000)
+        );
+        assert_eq!(
+            pick_supported_sample_rate(24_000, &[(8_000, 24_000)], Some(24_000)),
+            Some(24_000)
+        );
+    }
+
+    #[test]
     fn pick_sample_rate_falls_back_to_device_default_when_desired_unsupported() {
         // Startup regression: HAL still requests 96 kHz from the previous
         // session but the interface tops out at 48 kHz (ADAM D3V class).
@@ -272,9 +295,14 @@ mod tests {
             pick_supported_sample_rate(44_100, &[(88_200, 192_000)], None),
             Some(192_000)
         );
-        // No pipeline rate in range: report none so the caller keeps desired.
+        // Lower fallback rate is picked when no standard rate is in range.
         assert_eq!(
             pick_supported_sample_rate(48_000, &[(8_000, 11_025)], None),
+            Some(8_000)
+        );
+        // No standard or fallback rate in range: report none so the caller keeps desired.
+        assert_eq!(
+            pick_supported_sample_rate(48_000, &[(11_025, 11_025)], None),
             None
         );
     }

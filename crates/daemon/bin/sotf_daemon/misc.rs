@@ -873,7 +873,18 @@ pub(super) fn select_fallback_output_device(candidates: &[FallbackCandidate]) ->
                 .iter()
                 .find(|candidate| is_safe_output_device_name(&candidate.name))
         })
-        .map(|candidate| candidate.name.clone())
+        .map(|candidate| {
+            // On Linux, ALSA groups multiple PCM nodes under one display name;
+            // passing the display name fails exact/unique lookup in playback_thread.
+            if cfg!(target_os = "linux")
+                && let Some(id) = candidate.id.as_deref()
+                && !id.is_empty()
+                && id.starts_with("alsa:")
+            {
+                return id.to_string();
+            }
+            candidate.name.clone()
+        })
 }
 
 /// Enumerated output devices for resolution; `None` when enumeration

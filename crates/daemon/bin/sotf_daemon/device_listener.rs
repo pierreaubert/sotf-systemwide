@@ -68,7 +68,10 @@ pub(super) fn external_rate_request(
     nominal_rate: Option<u32>,
 ) -> Option<DriverConfig> {
     let nominal_rate = nominal_rate?;
-    if nominal_rate == 0 || nominal_rate == driver_status.sample_rate {
+    if nominal_rate == 0
+        || nominal_rate == driver_status.sample_rate
+        || !super::consts::SUPPORTED_SAMPLE_RATES.contains(&nominal_rate)
+    {
         return None;
     }
     let buffer_frames = if driver_status.buffer_frames > 0 {
@@ -294,10 +297,12 @@ mod macos {
     const NO_ERR: OSStatus = 0;
     const SYSTEM_OBJECT: AudioObjectID = 1;
     const SCOPE_GLOBAL: u32 = 0x676C_6F62; // 'glob'
+    const SCOPE_OUTPUT: u32 = u32::from_be_bytes(*b"outp");
     const SELECTOR_DEVICES: u32 = 0x6465_7623; // 'dev#'
     const SELECTOR_DEFAULT_OUTPUT: u32 = 0x644F_7574; // 'dOut'
     const SELECTOR_NOMINAL_SAMPLE_RATE: u32 = 0x6E73_7274; // 'nsrt'
     const SELECTOR_NAME: u32 = 0x6C6E_616D; // 'lnam'
+    const SELECTOR_STREAMS: u32 = u32::from_be_bytes(*b"stm#");
     const ENCODING_UTF8: u32 = 0x0800_0100;
 
     #[repr(C)]
@@ -510,10 +515,30 @@ mod macos {
         String::from_utf8(bytes).ok()
     }
 
+    fn has_output_streams(object_id: AudioObjectID) -> bool {
+        let address = PropertyAddress {
+            selector: SELECTOR_STREAMS,
+            scope: SCOPE_OUTPUT,
+            element: 0,
+        };
+        let mut size: u32 = 0;
+        // SAFETY: size query with null qualifier per HAL convention.
+        let status = unsafe {
+            AudioObjectGetPropertyDataSize(object_id, &address, 0, std::ptr::null(), &mut size)
+        };
+        status == NO_ERR && size >= size_of::<AudioObjectID>() as u32
+    }
+
+    /// Resolve an output-capable CoreAudio device by name.
+    ///
+    /// Devices such as AirPods Pro and some USB codecs expose separate input
+    /// and output `AudioObjectID`s sharing one display name (for example a
+    /// 24 kHz HFP input alongside a 48 kHz A2DP output). Matching without the
+    /// output-stream check latches onto the input device's sample rate.
     fn device_id_for_name(name: &str) -> Option<AudioObjectID> {
         device_ids()
             .into_iter()
-            .find(|&id| device_name(id).as_deref() == Some(name))
+            .find(|&id| device_name(id).as_deref() == Some(name) && has_output_streams(id))
     }
 
     /// CoreAudio property listener for the applied output device.
@@ -675,6 +700,17 @@ mod tests {
         assert_eq!(external_rate_request(&status, Some(0)), None);
         // The feedback guard: our own stream open set this nominal rate.
         assert_eq!(external_rate_request(&status, Some(48_000)), None);
+    }
+
+    #[test]
+    fn external_rate_request_ignores_unsupported_sample_rates() {
+        // Bluetooth HFP/SCO devices (e.g. AirPods input object) report rates
+        // outside SUPPORTED_SAMPLE_RATES. Requesting them would trigger a
+        // mute/stop/fail/rollback loop every 5 s OS audit cycle.
+        let status = status(48_000, 512, 2);
+        for rate in [8_000, 16_000, 24_000, 32_000] {
+            assert_eq!(external_rate_request(&status, Some(rate)), None);
+        }
     }
 
     #[test]

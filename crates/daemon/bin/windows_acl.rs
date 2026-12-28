@@ -20,7 +20,8 @@ use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetSecurityDescriptorControl,
     GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, INHERIT_ONLY_ACE,
     INHERITED_ACE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
-    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner,
+    TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS, FILE_ATTRIBUTE_NORMAL,
@@ -32,6 +33,12 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken}
 
 struct LocalAllocation(NonNull<c_void>);
 
+// SAFETY: Each `LocalAllocation` uniquely owns an immutable Win32 `LocalAlloc`
+// buffer (e.g. a security descriptor) that is only freed on `Drop`.
+unsafe impl Send for LocalAllocation {}
+// SAFETY: Shared references never mutate the owned `LocalAlloc` buffer.
+unsafe impl Sync for LocalAllocation {}
+
 impl Drop for LocalAllocation {
     fn drop(&mut self) {
         // SAFETY: each value owns one allocation returned by a LocalAlloc-based
@@ -40,6 +47,47 @@ impl Drop for LocalAllocation {
             LocalFree(self.0.as_ptr());
         }
     }
+}
+
+fn token_default_owner_matches(candidate: PSID) -> bool {
+    let mut token = null_mut();
+    // SAFETY: valid process pseudo-handle and writable output handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return false;
+    }
+    // SAFETY: successful OpenProcessToken transfers this fresh handle to us.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+    let mut required = 0;
+    // SAFETY: null buffer with length zero queries the required size.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenOwner,
+            null_mut(),
+            0,
+            &mut required,
+        );
+    }
+    if required < size_of::<TOKEN_OWNER>() as u32 || required > 65_536 {
+        return false;
+    }
+    let mut storage = vec![0usize; (required as usize).div_ceil(size_of::<usize>())];
+    // SAFETY: storage is aligned, writable and at least `required` bytes long.
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenOwner,
+            storage.as_mut_ptr().cast(),
+            required,
+            &mut required,
+        )
+    } == 0
+    {
+        return false;
+    }
+    // SAFETY: successful TokenOwner query populated this structure and SID.
+    let default_owner = unsafe { &*storage.as_ptr().cast::<TOKEN_OWNER>() };
+    !default_owner.Owner.is_null() && unsafe { EqualSid(candidate, default_owner.Owner) } != 0
 }
 
 fn denied(message: &str) -> io::Error {
@@ -290,7 +338,14 @@ impl PrivateAcl {
         if unsafe { GetSecurityDescriptorOwner(descriptor.0.as_ptr(), &mut owner, &mut defaulted) }
             == 0
             || owner.is_null()
-            || unsafe { EqualSid(owner, self.owner()?) } == 0
+        {
+            return Err(denied("IPC object is not owned by the daemon account"));
+        }
+        // Fast path: matches the process user SID (`TokenUser`).
+        // Fallback: elevated Administrators-group processes assign new NTFS
+        // objects to `TokenOwner` (typically `BUILTIN\Administrators`).
+        if unsafe { EqualSid(owner, self.owner()?) } == 0
+            && !token_default_owner_matches(owner)
         {
             return Err(denied("IPC object is not owned by the daemon account"));
         }

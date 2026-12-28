@@ -3187,21 +3187,42 @@ impl SystemwideController {
         // (Audio MIDI Setup, another host's session). Verify the resolved
         // output device actually supports the requested rate before the
         // engine opens a stream at a rate the hardware clock will not run.
-        let mut driver_sample_rate = driver_sample_rate;
+        // Keep the HAL capture driver on a standard rate in
+        // `SUPPORTED_SAMPLE_RATES`. When an output device only exposes a lower
+        // fallback rate (e.g. Bluetooth HFP 24 kHz), the engine opens at that
+        // rate and resamples from the HAL stream.
+        let mut driver_sample_rate = if SUPPORTED_SAMPLE_RATES.contains(&driver_sample_rate) {
+            driver_sample_rate
+        } else {
+            let current_rate = self.driver_manager.lock().status().sample_rate;
+            if SUPPORTED_SAMPLE_RATES.contains(&current_rate) {
+                current_rate
+            } else {
+                48_000
+            }
+        };
+        let mut output_sample_rate = driver_sample_rate;
         let mut negotiated_rate: Option<u32> = None;
         if let Some(device_name) = plan.spec.output_device.as_deref() {
             let lab_backend = self.driver_manager.lock().output_sink_type() == SinkType::LabNull;
             match self.device_registry.lock().negotiate_sample_rate(
                 device_name,
-                driver_sample_rate,
+                output_sample_rate,
                 lab_backend,
             ) {
-                Ok(rate) if rate != driver_sample_rate => {
-                    log::warn!(
-                        "Output device '{device_name}' does not support {driver_sample_rate} Hz; using {rate} Hz",
-                    );
-                    negotiated_rate = Some(rate);
-                    driver_sample_rate = rate;
+                Ok(rate) if rate != output_sample_rate => {
+                    output_sample_rate = rate;
+                    if SUPPORTED_SAMPLE_RATES.contains(&rate) {
+                        log::warn!(
+                            "Output device '{device_name}' does not support {driver_sample_rate} Hz; using {rate} Hz",
+                        );
+                        negotiated_rate = Some(rate);
+                        driver_sample_rate = rate;
+                    } else {
+                        log::warn!(
+                            "Output device '{device_name}' only supports fallback rate {rate} Hz; keeping capture driver at {driver_sample_rate} Hz and resampling engine output",
+                        );
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -3296,11 +3317,17 @@ impl SystemwideController {
             }
         }
 
+        let effective_output_sample_rate = if SUPPORTED_SAMPLE_RATES.contains(&output_sample_rate) {
+            effective_driver_sample_rate
+        } else {
+            output_sample_rate
+        };
+
         log::info!(
             "Loading driver plugin chain: {} user plugins + 2 monitors = {} total, {}Hz {}ch input, {} output channels, device: {:?}",
             plan.spec.user_plugins.len(),
             plan.runtime_plugins.len(),
-            effective_driver_sample_rate,
+            effective_output_sample_rate,
             plan.spec.input_channels,
             plan.spec.output_channels,
             plan.spec.output_device
@@ -3313,7 +3340,7 @@ impl SystemwideController {
             Self::start_pipeline_plan(
                 &mut manager,
                 &plan,
-                effective_driver_sample_rate,
+                effective_output_sample_rate,
                 effective_driver_buffer_frames,
                 sink_type,
                 capture_source,
@@ -3361,7 +3388,7 @@ impl SystemwideController {
                     );
                 }
                 self.system_state.lock().processing_timing =
-                    Some((effective_driver_sample_rate, effective_driver_buffer_frames));
+                    Some((effective_output_sample_rate, effective_driver_buffer_frames));
                 let generation = self.system_state.lock().generation();
                 let engine = self.manager.lock().get_engine_state();
                 self.playback_progress.lock().record_new_stream(
