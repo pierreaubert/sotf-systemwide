@@ -4,12 +4,21 @@ Workspace (pkg) versions and the daemon crate version are independent: the
 installer is `0.8.x` while `sotf-daemon` is `0.1.x`. The mapping for each
 release is recorded here.
 
-## [Unreleased]
+## 0.8.3 (daemon 0.1.43)
 
+- **Shared-memory ring-buffer floor for small IO sizes**:
+  - Enforced a minimum ring-buffer block size (`kMinimumRingBlockFrames = 512`) in `swift/driver-hal/Sources/SharedMemory.swift` (matching Rust `MIN_RING_BLOCK_FRAMES` in `driver-hal`) so small CoreAudio IO settings (`64`/`128`/`256` frames) can hold full `WriteMix` callbacks without overflowing.
+  - Updated `ConfigBarIPC.readIpcToken` to validate (regular file, owner-only, `O_NOFOLLOW`, bounded size) and send `<socket_path>.token` on daemon `ping` probes.
+- **Fallback sample-rate handling (e.g., Bluetooth HFP 24 kHz)**:
+  - Kept the HAL capture driver on a standard rate in `SUPPORTED_SAMPLE_RATES` when an output device only exposes a lower fallback rate (such as 24 kHz on AirPods during video calls), allowing the engine to open at the fallback rate and resample from the HAL stream.
+  - Updated Windows ACL/Named Pipe transport, `device_listener`, and `device_registry` handling for reliable sample-rate negotiation and reconfiguration.
 - **Fail-closed daemon IPC peer isolation and per-session capability token**:
   - Added a 256-bit cryptographically random per-session IPC capability token written atomically with owner-only permissions (`0600` on Unix, `PrivateAcl` on Windows) to `<socket_path>.token` before listener bind, verified in constant time via `"auth_token"` before command dispatch, zeroized and deleted on clean shutdown, and redacted from `Debug` output.
   - Hardened peer credential verification to fail closed when peer PID or executable identity cannot be resolved (Linux `/proc/<pid>/exe` with deny-only `/proc/<pid>/comm`, macOS checked `proc_pidpath`, Windows `GetNamedPipeClientProcessId` plus `QueryFullProcessImageNameW`, explicit error on unsupported Unix targets) and expanded worker rejection to match the `sotf-external-p` prefix, `sotf-macos-sandbox-helper`, and `sotf-windows-sandbox-launcher`.
   - Updated `sotf-ctl`, `sotf-tray`, Swift `ConfigBar`, `scripts/lib/daemon_smoke.py`, `scripts/bench_ipc_control.py`, and `crates/daemon/tests/ipc_line_tests.rs` to validate and present `<socket_path>.token`, and updated `scripts/uninstall-sotf.sh` to remove stale `.token` files safely.
+- **Linux `.run` installer & expanded `sotf-ctl` CLI**:
+  - Replaced the Linux AppImage artifact with a self-extracting `.run` installer (`builds/linux/install.sh`) deploying `sotf-daemon`, `sotf-tray`, `sotf-ctl`, the systemd user unit, and the `SotF Virtual` PipeWire sink.
+  - Expanded `sotf-ctl` subcommands in `crates/sotf-ctl/src/cli.rs` and added documentation/examples across workspace crates.
 
 ## 0.8.0 (daemon 0.1.43)
 

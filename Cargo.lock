@@ -7331,7 +7331,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-callback-metrics"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "cpal",
  "driver-common",
@@ -7421,7 +7421,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-ctl"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "libc",
  "serde_json",
@@ -8679,7 +8679,7 @@ dependencies = [
 
 [[package]]
 name = "sotf-tray"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "env_logger",
  "ksni",
